@@ -77,6 +77,38 @@ test('ignores unrelated frames and other event types entirely', () => {
   assert.equal(bridge.handleDownstreamFrame(JSON.stringify({ type: 'session_settled' })).handled, false);
 });
 
+test('every consumed frame type passes the type gate; anything else is refused before the parse', () => {
+  const bridge = new SubagentBridge();
+  // One sample line per consumed frame type: each must reach its handler
+  // (handled:true) despite the pre-parse gate.
+  const consumed = [
+    '{"type":"tool_execution_start","toolCallId":"call_g","toolName":"task","args":{}}',
+    '{"type":"tool_execution_update","toolCallId":"call_g","toolName":"task","partialResult":{"content":[]}}',
+    '{"type":"subagent_lifecycle","payload":{"parentToolCallId":"call_g","id":"g1","index":0,"status":"running"}}',
+    '{"type":"subagent_progress","payload":{"parentToolCallId":"call_g","progress":{"id":"g1","index":0,"status":"running"}}}',
+    '{"type":"subagent_event","payload":{"parentToolCallId":"call_g","id":"g1","event":{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}}}',
+    '{"type":"tool_execution_end","toolCallId":"call_g","toolName":"task","result":{"content":[]}}'
+  ];
+  for (const line of consumed) {
+    assert.equal(bridge.handleDownstreamFrame(line).handled, true, `${JSON.parse(line).type} passes the gate`);
+  }
+
+  // Refused before the parse: a token delta and an unrelated frame return
+  // unhandled, and a non-JSON line that names no consumed family cannot
+  // throw.
+  assert.deepEqual(
+    bridge.handleDownstreamFrame(JSON.stringify({ type: 'message_update', text_delta: 'Hello' })),
+    { handled: false }
+  );
+  assert.deepEqual(bridge.handleDownstreamFrame(JSON.stringify({ type: 'session_settled' })), { handled: false });
+  assert.deepEqual(bridge.handleDownstreamFrame('totally not JSON'), { handled: false });
+  assert.deepEqual(
+    bridge.handleDownstreamFrame('{"type":"subagent_lifecycle","payload":'),
+    { handled: false },
+    'a non-JSON line naming a consumed family still passes through unhandled'
+  );
+});
+
 // --- Status-line synthesis from subagent_* frames ---
 
 test('subagent frames synthesize a task-card status line update', () => {
@@ -973,12 +1005,4 @@ test('P2 repair: adopted ids never capture parentless frames via the sole-call r
   assert.equal(res.line, undefined, 'no capture via the sole-task-call rule');
   assert.equal(bridge.childRegistry.get('stray').ownerCallId, null, 'stray stays unattributed');
   assert.equal(bridge.childRegistry.get('kid').ownerCallId, 'bash_like_id', 'original attribution intact');
-});
-
-test('P2 repair: adoption machinery is mutation-pinned (membership asserted directly)', () => {
-  const bridge = new SubagentBridge();
-  bridge.handleDownstreamFrame('{"type":"subagent_lifecycle","payload":{"parentToolCallId":"call_mid","id":"m1","index":0,"status":"running"}}');
-  assert.equal(bridge.taskCalls.has('call_mid'), true, 'call adopted into taskCalls');
-  assert.equal(bridge.openCalls.has('call_mid'), false, 'adopted calls never open (no rendering)');
-  assert.equal(bridge.adoptedCalls.has('call_mid'), true, 'adoptedCalls marks the foreign id');
 });

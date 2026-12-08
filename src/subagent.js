@@ -6,12 +6,11 @@
  * omp's `task` tool spawns in-process child agents. T3's Pi adapter keys
  * its nested subagent UI on toolName "subagent" + `details.results[]`;
  * feeding omp's quick parallel tasks into that UI mints fake "agent" rows
- * that can never be opened (the adapter hardcodes childThreadId null and
- * omp exposes no child session identity - see
- * specs/002-bridge-ux-parity/subagent-open-gap-report.md). Per AGENTS.md
- * §Subagents, long-running work belongs in T3's delegate_task children;
- * native `task` children are short parallel work and render as what they
- * are: one ordinary tool card per `task` call in the transcript.
+ * that can never be opened (the adapter hardcodes childThreadId null, and
+ * omp exposes no child session identity to open). Long-running work
+ * belongs in T3's delegate_task children; native `task` children are
+ * short parallel work and render as what they are: one ordinary tool card
+ * per `task` call in the transcript.
  *
  * Rendering: task tool frames pass through byte-identical (no rename, no
  * details rewrite). For every owning call the bridge synthesizes
@@ -22,17 +21,16 @@
  * snapshots. The raw subagent_* frames are suppressed: T3's adapter
  * ignores unknown event types.
  *
- * Wire correctness beyond rendering (each class pinned by live incidents
- * in the subagent-card era):
- * - live-child registry (FR19): every observed child id, attributed or
+ * Wire correctness beyond rendering:
+ * - live-child registry: every observed child id, attributed or
  *   not; the interrupt sweep cancels every live child by id.
- * - attribution (FR14): explicit known parent -> recorded owner -> only
+ * - attribution: explicit known parent -> recorded owner -> only
  *   task call ever seen -> explicit parent when no task call was seen;
  *   otherwise the update is withheld from rendering while the child stays
  *   registered (ownerCallId null) for the sweep, and reconciliation is
- *   requested. An open task call alone is never proof of ownership: the
- *   last-started-call fallback that minted the incident's phantom cards
- *   stays gone.
+ *   requested. An open task call alone is never proof of ownership:
+ *   attributing parentless frames to whichever call happens to be open
+ *   (or was started last) mints phantom cards.
  * - `abortSweep()`: on T3 interrupt (upstream abort/abort_and_prompt,
  *   BEFORE any settle synthesis reaches T3), one synthetic
  *   tool_execution_end per OPEN task call closes its card (T3 drops
@@ -80,11 +78,11 @@ class SubagentBridge {
     // trusted alone — attribution follows the registry, not the timeline.
     this.taskCalls = new Set();
     this.openCalls = new Set();
-    // Live-child registry (feature 002 FR19): EVERY observed child id,
+    // Live-child registry: EVERY observed child id,
     // attributed or not. childId -> { ownerCallId, step, live, status }.
     // Withheld (unattributable) children stay registered with
     // ownerCallId:null so the interrupt sweep still cancels them by id;
-    // `step` freezes at first attributed attach (FR15); `live` flips false
+    // `step` freezes at first attributed attach; `live` flips false
     // on terminal status and when the sweep cancels the entry.
     this.childRegistry = new Map();
     // Tool call ids SEEN as started non-task tools (wait/bash/...): an
@@ -148,11 +146,11 @@ class SubagentBridge {
    * Projects a terminal observation onto the recorded owner's status line.
    * Conflict and withhold paths update the registry for a child whose
    * owner card lives under another call — without this projection the
-   * owner's entry stays `finished:false` into the settle (the original
-   * zombie mechanism under a new input sequence). Terminal-sticky: an
+   * owner's entry stays `finished:false` into the settle and its card
+   * renders as running forever. Terminal-sticky: an
    * already terminal entry keeps its own outcome (first terminal wins).
    * Emits only while the owner's call is still OPEN: a closed card accepts
-   * no further rendering (§5.0 — ended calls get cancellations only).
+   * no further rendering (ended calls get cancellations only).
    * @param {{ ownerCallId?: string|null }} rec registry record
    * @param {string} childId
    * @param {{ finished?: boolean, stopReason?: string }} observation
@@ -170,17 +168,44 @@ class SubagentBridge {
   }
 
   /**
+   * Shared withhold path for an update that cannot be attributed to a task
+   * call: the child is registered with no owner so the interrupt sweep
+   * still cancels it by id, and a terminal observation still reaches the
+   * recorded owner's status line (when the owner exists and its call is
+   * open) — the registry alone would leave that card rendering as running
+   * into the settle. The update itself renders nothing; reconciliation is
+   * left to the caller, since omp's snapshot may attribute the child.
+   * @param {string} childId
+   * @param {{ status?: string, live: boolean, finished?: boolean,
+   *     stopReason?: string }} observation
+   * @returns {string|undefined} synthesized owner update line, or undefined
+   */
+  withholdChild(childId, observation) {
+    const rec = this.registerObserved(childId, null, undefined, observation);
+    return this.projectTerminalToOwner(rec, childId, observation);
+  }
+
+  /**
    * Handles downstream frame from OMP.
    * @param {string} line
    * @returns {{ handled: boolean, line?: string }}
    */
   handleDownstreamFrame(line) {
+    // The bridge consumes only `task` tool_execution_* frames and omp's
+    // subagent_* events; every other downstream line (token deltas above
+    // all) is refused before the JSON parse. A JSON string cannot carry
+    // those type names without the quoted literal appearing in the raw
+    // line, so the probe is exact. A line that names a consumed family
+    // but is not valid JSON still reaches the parse below and passes
+    // through untouched — blind string replacement would corrupt
+    // payloads that merely mention these literals inside strings.
+    if (!line.includes('"tool_execution_') && !line.includes('"subagent_')) {
+      return { handled: false };
+    }
     let parsed;
     try {
       parsed = JSON.parse(line);
     } catch {
-      // Non-JSON lines pass through untouched; blind string replacement risks
-      // corrupting payloads that merely mention these literals inside strings.
       return { handled: false };
     }
 
@@ -194,7 +219,8 @@ class SubagentBridge {
       parsed.type === 'tool_execution_end';
     if (!isToolExecution) return { handled: false };
 
-    const invoked = parsed.toolName === 'task' || parsed.tool === 'task' || parsed.name === 'task';
+    // omp identifies the tool solely by `toolName` on tool_execution_* frames.
+    const invoked = parsed.toolName === 'task';
 
     if (parsed.type === 'tool_execution_start' && parsed.toolCallId) {
       if (invoked) {
@@ -206,7 +232,7 @@ class SubagentBridge {
         // Started non-task tool (wait/bash/...): an explicit parent pointing
         // here is a distrusted late-event misattribution (see resolveCallId).
         // Unbounded by design: evicting an id would expire its distrust and
-        // let a late wait/bash parent be adopted as a task call (R2 P2-2).
+        // let a late wait/bash parent be adopted as a task call.
         // Entries are small; session-length growth is acceptable.
         this.nonTaskCalls.add(parsed.toolCallId);
       }
@@ -275,10 +301,10 @@ class SubagentBridge {
     );
     if (callId) this.adoptUnseenCall(callId);
     if (!callId) {
-      // FR14/FR19: ambiguous or unattachable update — withheld from
-      // rendering (no card is minted), but the child is real and registered
-      // live so the interrupt sweep still cancels it by id. Reconciliation
-      // is requested: the authoritative snapshot may attribute it.
+      // Ambiguous or unattachable update: withheld from rendering (no
+      // card is minted), but the child is real and stays registered live
+      // so the interrupt sweep still cancels it by id. Reconciliation is
+      // requested: the authoritative snapshot may attribute it.
       let observation;
       if (parsed.type === 'subagent_event') {
         const done = event.type === 'agent_end';
@@ -292,10 +318,7 @@ class SubagentBridge {
           stopReason: t.stopReason
         };
       }
-      this.registerObserved(id, null, undefined, observation);
-      // The registry carries the outcome; the recorded owner's card must
-      // carry it too, or the card stays running into the settle (zombie).
-      const ownerLine = this.projectTerminalToOwner(this.childRegistry.get(id), id, observation);
+      const ownerLine = this.withholdChild(id, observation);
       return {
         handled: true,
         ...(ownerLine ? { line: ownerLine } : {}),
@@ -309,33 +332,22 @@ class SubagentBridge {
       this.subagentsByCall.set(callId, calls);
     }
 
-    // FR15: the step fixes the child's display order in the status line,
+    // The step fixes the child's display order in the status line,
     // so it is assigned exactly once at first attributed attach and frozen
     // for the child's lifetime (duplicate/missing indices and
-    // event/snapshot disagreement must never reshuffle the line). FR17: a
+    // event/snapshot disagreement must never reshuffle the line). A
     // child whose map was pruned re-attaches with its terminal state.
     const entry = calls.get(id) ?? this.attachChild(calls, callId, id, ownIndex);
 
+    // Identity extraction is shared with the snapshot path; lifecycle
+    // frames carry no progress object, so they merge the name only.
+    const name = typeof nested.agent === 'string' && nested.agent ? nested.agent : payload.agent;
     if (parsed.type === 'subagent_lifecycle') {
-      const name = typeof nested.agent === 'string' && nested.agent ? nested.agent : payload.agent;
-      if (typeof name === 'string' && name) entry.agent = name !== 'task' ? name : id;
+      this.mergeChildIdentity(entry, id, name, {});
       this.applyStatus(entry, payload.status);
     } else if (parsed.type === 'subagent_progress') {
-      const name = typeof nested.agent === 'string' && nested.agent ? nested.agent : payload.agent;
-      if (typeof name === 'string' && name) entry.agent = name !== 'task' ? name : id;
-      if (typeof nested.resolvedModelIdentity === 'string' && nested.resolvedModelIdentity) {
-        entry.model = nested.resolvedModelIdentity;
-      } else if (typeof nested.resolvedModel === 'string' && nested.resolvedModel) {
-        entry.model = nested.resolvedModel;
-      }
+      this.mergeChildIdentity(entry, id, name, nested);
       this.applyStatus(entry, nested.status);
-      // Feature 002 FR6: omp's first-person step narration (18.12.3+).
-      if (typeof nested.lastIntent === 'string' && nested.lastIntent) {
-        entry._intent = nested.lastIntent;
-      }
-      if (typeof nested.recentOutput === 'string' && nested.recentOutput) {
-        entry._text = nested.recentOutput;
-      }
     } else if (parsed.type === 'subagent_event') {
       const message = event.message && typeof event.message === 'object' ? event.message : null;
       if (message && message.role === 'assistant' && Array.isArray(message.content)) {
@@ -348,10 +360,10 @@ class SubagentBridge {
       if (event.type === 'agent_end') entry.finished = true;
     }
 
-    // FR19: every observed child is registered — attributed children with
+    // Every observed child is registered — attributed children with
     // their owner and frozen step, so parentless follow-up frames resolve
-    // via the registry (§5.3 rule 2). The terminal outcome is recorded so
-    // it survives per-call map pruning (FR15/FR17).
+    // via the registry. The terminal outcome is recorded so
+    // it survives per-call map pruning.
     this.registerObserved(id, callId, entry.step, {
       status: observedStatus,
       live: entry.finished !== true,
@@ -360,15 +372,15 @@ class SubagentBridge {
     });
 
     // Status updates render only while the owning call is OPEN: a closed
-    // card accepts no further rendering (§5.0 — ended calls get
+    // card accepts no further rendering (ended calls get
     // cancellations only, tracked in the registry).
     if (!this.openCalls.has(callId)) return { handled: true };
     return { handled: true, line: this.synthesizeStatus(callId, calls) };
   }
 
   /**
-   * Resolves which `task` tool call owns a child frame/snapshot (contract
-   * §5.3, post-P2-1 trust rule — identical for event frames and snapshots):
+   * Resolves which `task` tool call owns a child frame/snapshot (the same
+   * trust rule for event frames and snapshots):
    *   1. a child the bridge has already attributed -> its recorded owner
    *      (registry-first; ownership is never renegotiated — a known
    *      explicit parent that contradicts it resolves to null so the
@@ -380,12 +392,12 @@ class SubagentBridge {
    *      adoptUnseenCall;
    *   3. else (distrusted explicit — a seen wait/bash call — or no
    *      explicit at all) the ONLY task call ever seen, when exactly one
-   *      exists (the pinned parentless-frame behavior);
+   *      exists (the parentless-frame fallback);
    *   4. otherwise null: ambiguous or unattachable — the caller withholds
    *      from rendering, registers the child for the interrupt sweep, and
    *      requests reconciliation. An open task call alone is never proof
-   *      of ownership — the last-started-call fallback that minted the
-   *      incident's phantom cards is gone.
+   *      of ownership — attributing parentless frames to whichever call
+   *      was started last mints phantom cards.
    * @param {string|null} explicit
    * @param {string|null} childId
    * @returns {string|null}
@@ -394,7 +406,7 @@ class SubagentBridge {
     const rec = childId ? this.childRegistry.get(childId) : undefined;
     const owner = rec && rec.ownerCallId;
     if (owner) {
-      // FR15: ownership, once established, is not renegotiated. An explicit
+      // Ownership, once established, is not renegotiated. An explicit
       // parent that AGREES with the recorded owner resolves normally (rule
       // 1); a CONFLICTING known parent is withheld for reconciliation —
       // never rendered as a second card under another parent.
@@ -404,10 +416,10 @@ class SubagentBridge {
     // An explicit parent is trusted unless this bridge has SEEN the id as a
     // started non-task tool (wait/bash steal children upstream). Unseen ids
     // are adopted as missed task starts by the caller (adoptUnseenCall) —
-    // this covers mid-turn attach AND the ≥2-missed-starts shape (gate
-    // finding P2-1: rule 3's sole-known-call fallback used to hijack a
-    // second unseen call's children into the first adopted call and leave
-    // its card unclosed at interrupt).
+    // this covers mid-turn attach AND the ≥2-missed-starts shape: without
+    // the adopted-call guard, rule 3's sole-known-call fallback hijacks a
+    // second unseen call's children into the first adopted call and leaves
+    // that call's card unclosed at interrupt.
     if (explicit && !this.nonTaskCalls.has(explicit)) return explicit;
     // Rule 3 considers only REAL seen task calls, and only when no adopted
     // (possibly foreign) id exists: an adopted call must never capture
@@ -436,6 +448,46 @@ class SubagentBridge {
     if (!t.finished) return;
     entry.finished = true;
     if (t.stopReason !== undefined) entry.stopReason = t.stopReason;
+  }
+
+  /**
+   * Merges a child observation's identity fields into the tracked entry:
+   * display name, resolved model identity, and first-person narration
+   * (mandate text is not tracked — the status line renders name, model,
+   * and narration only). A reported name equal to the tool name never
+   * titles the child: the child id does. `name` is the frame's resolved
+   * name candidate — pass the child id itself when the frame shape always
+   * carries the name (snapshots), so an unnamed child still gets its id;
+   * pass the raw candidate when the name may be omitted (events), so a
+   * missing name never displaces a previously learned one.
+   * @param {object} entry tracked entry
+   * @param {string} childId
+   * @param {unknown} name resolved display-name candidate
+   * @param {Record<string, unknown>} progress progress-shaped source of
+   *   the model and narration fields
+   * @returns {boolean} true when the display name or model changed
+   */
+  mergeChildIdentity(entry, childId, name, progress) {
+    let changed = false;
+    if (typeof name === 'string' && name) {
+      const agent = name !== 'task' ? name : childId;
+      if (entry.agent !== agent) {
+        entry.agent = agent;
+        changed = true;
+      }
+    }
+    const model = typeof progress.resolvedModelIdentity === 'string' && progress.resolvedModelIdentity
+      ? progress.resolvedModelIdentity
+      : typeof progress.resolvedModel === 'string' && progress.resolvedModel
+        ? progress.resolvedModel
+        : null;
+    if (model && entry.model !== model) {
+      entry.model = model;
+      changed = true;
+    }
+    if (typeof progress.lastIntent === 'string' && progress.lastIntent) entry._intent = progress.lastIntent;
+    if (typeof progress.recentOutput === 'string' && progress.recentOutput) entry._text = progress.recentOutput;
+    return changed;
   }
 
   /**
@@ -573,7 +625,7 @@ class SubagentBridge {
         result: { content: [{ type: 'text', text: `${this.statusLine(calls)} · interrupted` }] }
       }) + '\n');
     }
-    // FR19: withheld (unattributed) children have no owning call, hence no
+    // Withheld (unattributed) children have no owning call, hence no
     // card — they still contribute a cancellation by id so the interrupt
     // hard-kills every observed live child, rendered or not.
     for (const [childId, rec] of this.childRegistry) {
@@ -588,15 +640,15 @@ class SubagentBridge {
   }
 
   /**
-   * Records an observed child in the live-child registry (FR19). Every
+   * Records an observed child in the live-child registry. Every
    * observed child id is registered at first sighting, attributed or not;
    * the owner and projected step freeze at first ATTRIBUTED observation
-   * (FR15) and are never unset. `live` mirrors the latest observation:
+   * and are never unset. `live` mirrors the latest observation:
    * true while the child is believed running, false once a terminal status
    * was observed or the sweep cancelled it. The terminal outcome is
    * preserved so an entry whose per-call map was pruned can be re-attached
-   * in its terminal state instead of resurrecting as running (FR15/FR17:
-   * terminal states stick).
+   * in its terminal state instead of resurrecting as running (terminal
+   * states stick).
    * @param {string} childId
    * @param {string|null} ownerCallId
    * @param {number|undefined} step projected step (only stored with an owner)
@@ -662,9 +714,9 @@ class SubagentBridge {
    * adopted call exists for attribution, registry cancellation, and
    * pendingCount bookkeeping — never for rendering. The bridge cannot know
    * whether T3 holds a card for an id it never saw (it may be a missed task
-   * start, or a foreign non-task card whose own start was missed), and
-   * synthesizing status/end frames onto such an id produced phantom cards
-   * and closed real foreign cards (gate round 2 findings P2-1/P2-2). An
+   * start, or a foreign non-task card whose own start was missed);
+   * synthesizing status/end frames onto such an id mints phantom cards
+   * and closes real foreign cards. An
    * adopted call therefore never enters openCalls: status emissions are
    * gated on openCalls, and the interrupt sweep only closes open calls.
    * @param {string} callId
@@ -681,7 +733,7 @@ class SubagentBridge {
 
   /**
    * First-attributed-attach entry factory shared by the event, snapshot,
-   * and tool-result paths (FR15/FR17): the step is the child's frozen
+   * and tool-result paths: the step is the child's frozen
    * registry step when one exists, else assigned once; a registry-recorded
    * terminal outcome is restored so a re-attached child never resurrects
    * as running.
@@ -710,8 +762,8 @@ class SubagentBridge {
   }
 
   /**
-   * Assigns the child's display order in the status line (FR15 — display
-   * order only since §5.0): the child's own fleet index when not already
+   * Assigns the child's display order in the status line (display
+   * order only): the child's own fleet index when not already
    * used by a sibling under the same parent, otherwise the next free
    * integer. Frozen by the caller for the child's lifetime so the line
    * never reshuffles mid-run.
@@ -802,21 +854,18 @@ class SubagentBridge {
       );
       if (callId) this.adoptUnseenCall(callId);
       if (!callId) {
-        // FR14/FR19: unattributable snapshot child — withheld from
-        // rendering, but registered live (omp lists only live children) so
-        // the interrupt sweep still cancels it by id.
+        // Unattributable snapshot child: withheld from rendering, but
+        // registered live (omp lists only live children) so the interrupt
+        // sweep still cancels it by id. A conflicting-parent terminal
+        // observation reaches the recorded owner's status line too —
+        // never only the registry.
         const t = terminalOutcome(snapStatus);
-        const observation = {
+        const ownerLine = this.withholdChild(childId, {
           status: snapStatus,
           live: !t.finished,
           finished: t.finished,
           stopReason: t.stopReason
-        };
-        const rec = this.registerObserved(childId, null, undefined, observation);
-        // A conflicting-parent terminal observation reaches the recorded
-        // owner's status line too — never only the registry (when that
-        // call is still open; projectTerminalToOwner gates).
-        const ownerLine = this.projectTerminalToOwner(rec, childId, observation);
+        });
         if (ownerLine) ownerOut += ownerLine;
         continue;
       }
@@ -826,7 +875,7 @@ class SubagentBridge {
         this.subagentsByCall.set(callId, calls);
       }
       const existed = calls.has(childId);
-      // FR15/FR17: same assign-once step rule as the event path, and a
+      // Same assign-once step rule as the event path, and a
       // pruned-then-re-attached child restores its terminal state instead
       // of resurrecting as running.
       const entry = calls.get(childId)
@@ -843,7 +892,7 @@ class SubagentBridge {
       });
     }
     // Emit only for calls whose card is still open; ended calls keep
-    // registry/cancellation semantics only (§5.0).
+    // registry/cancellation semantics only.
     let out = '';
     for (const [callId, calls] of changedCalls) {
       if (this.openCalls.has(callId)) out += this.synthesizeStatus(callId, calls);
@@ -861,28 +910,15 @@ class SubagentBridge {
    */
   applySnapshot(entry, snap, childId) {
     let changed = false;
-    const name = typeof snap.agent === 'string' && snap.agent ? snap.agent : null;
-    const agent = name && name !== 'task' ? name : childId;
-    if (entry.agent !== agent) {
-      entry.agent = agent;
-      changed = true;
-    }
-    // (Mandate text is not tracked: the status line renders name/model/
-    // narration only.)
+    // Snapshots always carry the name as a top-level field (or omit it
+    // entirely): the child id is the fallback candidate, so an unnamed
+    // child still gets its id as the display name.
+    const name = typeof snap.agent === 'string' && snap.agent ? snap.agent : childId;
     const progress = snap.progress && typeof snap.progress === 'object' ? snap.progress : {};
-    const model = typeof progress.resolvedModelIdentity === 'string' && progress.resolvedModelIdentity
-      ? progress.resolvedModelIdentity
-      : typeof progress.resolvedModel === 'string' && progress.resolvedModel
-        ? progress.resolvedModel : null;
-    if (model && entry.model !== model) {
-      entry.model = model;
-      changed = true;
-    }
-    if (typeof progress.lastIntent === 'string' && progress.lastIntent) entry._intent = progress.lastIntent;
-    if (typeof progress.recentOutput === 'string' && progress.recentOutput) entry._text = progress.recentOutput;
+    if (this.mergeChildIdentity(entry, childId, name, progress)) changed = true;
     this.applyStatus(entry, snap.status);
     // Narration feeds the status line; a changed non-empty narration
-    // re-emits it (same precedence as the event path, feature 002 FR6).
+    // re-emits it (same precedence as the event path).
     const narration = (entry._intent ?? entry._text) ?? '';
     if (narration !== '' && narration !== entry._lastNarration) {
       entry._lastNarration = narration;
@@ -914,7 +950,7 @@ class SubagentBridge {
       const obs = this.observeEntry(item);
       const childId = typeof item.id === 'string' && item.id ? item.id : null;
       if (!childId) continue;
-      // US9/FR15: a known parent contradicting established ownership is a
+      // A known parent contradicting established ownership is a
       // conflict — adoption is refused, reconciliation is requested, and a
       // terminal observation still reaches the recorded owner.
       const rec = this.childRegistry.get(childId);
@@ -930,7 +966,7 @@ class SubagentBridge {
         this.reconciliationNeeded = true;
         continue;
       }
-      // US9/FR19: tool-result children are first-class observations —
+      // Tool-result children are first-class observations —
       // registry-attributed to the frame's own call (cancellable by the
       // sweep) and merged into the per-call map with the same frozen-step
       // rule as events and snapshots.
@@ -939,7 +975,7 @@ class SubagentBridge {
   }
 
   /**
-   * Registers a child observed through a `task` tool frame (FR19/FR15):
+   * Registers a child observed through a `task` tool frame:
    * attributed to the frame's own call — the parent reference here is the
    * frame itself, never missing or unverifiable — and merged into the
    * tracked entry with first-terminal-wins stickiness (a stale running
@@ -989,7 +1025,7 @@ class SubagentBridge {
       finished: mapped.finished === true,
       stopReason: mapped.finished === true ? mapped.stopReason : undefined
     });
-    // Status updates render only while the call is OPEN (§5.0).
+    // Status updates render only while the call is OPEN.
     if (changed && this.openCalls.has(callId)) {
       this.pendingOwnerLines.push(this.synthesizeStatus(callId, calls));
     }
@@ -1043,8 +1079,8 @@ class SubagentBridge {
   }
 
   /**
-   * Live unfinished subagent count across OPEN task calls (feature 002
-   * FR4). Sourced from the live-child registry: a child counts while it is
+   * Live unfinished subagent count across OPEN task calls. Sourced from
+   * the live-child registry: a child counts while it is
    * believed running (`live`) and its owning task call is still open. When
    * omp ends the parent tool call, detached children stop being countable —
    * callers must treat an empty count as "no authoritative count", not
