@@ -98,3 +98,53 @@ test('FR4 pipeline: hold-open notice states the subagent count only when the bri
   assert.equal(notices.length, 1);
   assert.equal(notices[0].message, 'Run held open: 2 pending subagents');
 });
+
+test('FR6 pin: client stdin EOF ends omp stdin exactly once; frames flow until then', async () => {
+  const { stdin: clientIn, stdout: clientOut } = createMockStreams();
+  const { stdin: childIn, stdout: childOut } = createMockStreams();
+
+  // The mock child stream is a plain PassThrough: count end() calls directly,
+  // and keep a late write-after-end error handled instead of crashing the test.
+  let childEndCalls = 0;
+  const origEnd = childIn.end.bind(childIn);
+  childIn.end = (...args) => {
+    childEndCalls += 1;
+    return origEnd(...args);
+  };
+  childIn.on('error', () => {});
+
+  const pipeline = createProxyPipeline({ clientIn, clientOut, childIn, childOut });
+  const client = collectLines(clientOut);
+  const toChild = collectLines(childIn);
+  pipeline.start();
+
+  // Frames cross both ways while the client side is alive.
+  const prompt = JSON.stringify({ type: 'prompt', message: 'hello' });
+  const delta = JSON.stringify({ type: 'message_update', text_delta: 'hi' });
+  clientIn.write(prompt + '\n');
+  childOut.write(delta + '\n');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(toChild.lines, [prompt], 'upstream frames pass through before EOF');
+  assert.deepEqual(client.lines, [delta], 'downstream frames pass through before EOF');
+  assert.equal(childEndCalls, 0);
+
+  // Client stdin EOF (T3 Code gone without killing its tree): omp's stdin
+  // must end exactly once, so omp exits and child 'close' shuts everything
+  // down instead of the shim and omp lingering forever.
+  clientIn.end();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(childEndCalls, 1, 'child stdin must end exactly once on client EOF');
+  assert.equal(childIn.writableEnded, true);
+
+  // The downstream path still flows while omp drains and exits on its own.
+  const postEof = JSON.stringify({ type: 'message_update', text_delta: 'bye' });
+  childOut.write(postEof + '\n');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(client.lines, [delta, postEof]);
+
+  // A later close (stop() after child exit) must not end it a second time.
+  pipeline.stop();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(childEndCalls, 1, 'later close events are no-ops');
+});

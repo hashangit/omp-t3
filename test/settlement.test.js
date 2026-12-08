@@ -168,6 +168,118 @@ test('manual compact: response without pending request is untouched', () => {
   assert.equal(res.handled, false);
 });
 
+// --- omp 19.4.9 manual_compaction_* lifecycle frames (feature 005 FR7) ---
+
+test('manual compaction: omp lifecycle frames are consumed and never forwarded', () => {
+  const tracker = new SettlementTracker();
+
+  // No manual compact pending: both frames are still consumed silently.
+  const start = tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  assert.equal(start.handled, true);
+  assert.equal(start.emit, undefined);
+  const end = tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":false,"skipped":true,"errorMessage":"Nothing to compact (session too small)"}');
+  assert.equal(end.handled, true);
+  assert.equal(end.emit, undefined);
+});
+
+test('manual compact: skipped lifecycle completes the card after the response', () => {
+  const tracker = new SettlementTracker();
+
+  // Upstream compact still emits compaction_start immediately.
+  const upRes = tracker.handleUpstreamFrame('{"id":"c1","type":"compact"}');
+  assert.ok(upRes && upRes.emit, 'compaction_start must synthesize on the request');
+  assert.equal(JSON.parse(upRes.emit.trim()).type, 'compaction_start');
+
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  const endFrameRes = tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":false,"skipped":true,"errorMessage":"Nothing to compact (session too small)"}');
+  assert.equal(endFrameRes.handled, true);
+  assert.equal(endFrameRes.emit, undefined);
+
+  const res = tracker.handleDownstreamFrame('{"id":"c1","type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}');
+  assert.equal(res.handled, true);
+  const lines = res.emit.trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.deepEqual(JSON.parse(lines[0]), JSON.parse('{"id":"c1","type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}'));
+  const end = JSON.parse(lines[1]);
+  assert.equal(end.type, 'compaction_end');
+  assert.equal(end.aborted, false);
+  assert.equal(end.result.summary, 'Nothing to compact (session too small)');
+  assert.equal(end.errorMessage, undefined, 'a skipped compaction completes, it does not fail');
+  assert.ok(!res.emit.includes('manual_compaction'), 'no omp lifecycle frame reaches T3');
+  assert.equal(tracker.pendingManualCompact, false);
+});
+
+test('manual compact: skipped end frame errorMessage is the fallback summary', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":false,"skipped":true,"errorMessage":"Nothing to compact (session too small)"}');
+  const res = tracker.handleDownstreamFrame('{"id":"c2","type":"response","command":"compact","success":true,"data":{"summary":"Talked about TCP."}}');
+  assert.equal(res.handled, true);
+  const [fwdLine, endLine] = res.emit.trim().split('\n');
+  assert.equal(JSON.parse(fwdLine).command, 'compact', 'response still forwards first');
+  const end = JSON.parse(endLine);
+  assert.equal(end.type, 'compaction_end');
+  assert.equal(end.result.summary, 'Nothing to compact (session too small)');
+});
+
+test('manual compact: aborted lifecycle closes the card before the response', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":true,"skipped":false}');
+  const res = tracker.handleDownstreamFrame('{"id":"c3","type":"response","command":"compact","success":false,"error":"Compaction aborted"}');
+  assert.equal(res.handled, true);
+  const lines = res.emit.trim().split('\n');
+  assert.equal(lines.length, 2);
+  const end = JSON.parse(lines[0]);
+  assert.equal(end.type, 'compaction_end');
+  assert.equal(end.aborted, true);
+  assert.equal(end.willRetry, false);
+  assert.deepEqual(JSON.parse(lines[1]), JSON.parse('{"id":"c3","type":"response","command":"compact","success":false,"error":"Compaction aborted"}'));
+  assert.equal(tracker.pendingManualCompact, false);
+});
+
+test('manual compact: non-skipped non-aborted end frame keeps the legacy order', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":false,"skipped":false}');
+  const res = tracker.handleDownstreamFrame('{"id":"8","type":"response","command":"compact","success":false,"error":"omp context compaction failed."}');
+  assert.equal(res.handled, true);
+  const [endLine, fwdLine] = res.emit.split('\n');
+  const end = JSON.parse(endLine);
+  assert.equal(end.type, 'compaction_end');
+  assert.equal(end.errorMessage, 'omp context compaction failed.');
+  assert.equal(end.result, undefined);
+  assert.equal(JSON.parse(fwdLine).success, false);
+});
+
+test('manual compact: lifecycle outcome does not leak into the next compact', () => {
+  const tracker = new SettlementTracker();
+
+  // First compact: skipped lifecycle, response completes it.
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_start"}');
+  tracker.handleDownstreamFrame('{"type":"manual_compaction_end","aborted":false,"skipped":true,"errorMessage":"Nothing to compact (session too small)"}');
+  tracker.handleDownstreamFrame('{"id":"c1","type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}');
+  assert.equal(tracker.manualCompactSkipped, false, 'flags reset when the compact completes');
+
+  // Second compact (older-omp shape, no lifecycle frames): must behave
+  // exactly as before, not inherit the previous skip.
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  const res = tracker.handleDownstreamFrame('{"id":"c2","type":"response","command":"compact","success":false,"error":"Nothing to compact (session too small)"}');
+  assert.equal(res.handled, true);
+  const [endLine, fwdLine] = res.emit.split('\n');
+  const end = JSON.parse(endLine);
+  assert.equal(end.errorMessage, 'Nothing to compact (session too small)');
+  assert.equal(end.result, undefined);
+  assert.equal(JSON.parse(fwdLine).success, false);
+  const emitted = res.emit.split('\n').filter(Boolean).map((l) => JSON.parse(l).type);
+  assert.deepEqual(emitted, ['compaction_end', 'response'], 'legacy order: end closes before the response');
+  assert.equal(tracker.pendingManualCompact, false);
+});
+
 test('auto compaction: skipped attempt pair is fully suppressed (real omp frames)', () => {
   const tracker = new SettlementTracker();
   const start = tracker.handleDownstreamFrame('{"type":"auto_compaction_start","reason":"overflow","action":"shake"}');
@@ -212,17 +324,22 @@ test('auto compaction: end without buffered start still translates (real failed 
 });
 
 test('SettlementTracker synthesizes agent_settled for local-only commands (agentInvoked:false)', () => {
-  const tracker = new SettlementTracker();
-  const response = '{"id":9,"type":"response","command":"prompt","success":true,"data":{"agentInvoked":false}}';
-  const res = tracker.handleDownstreamFrame(response);
-  assert.equal(res.handled, true);
-  assert.equal(res.suppress, false); // original response still reaches T3
-  const lines = res.emit.trim().split('\n');
-  assert.equal(lines.length, 2);
-  assert.deepEqual(JSON.parse(lines[0]), JSON.parse(response));
-  const settled = JSON.parse(lines[1]);
-  assert.equal(settled.type, 'agent_settled');
-  assert.equal(settled.aborted, false);
+  // omp serializes compactly; the spaced form is accepted like every other probe.
+  for (const response of [
+    '{"id":9,"type":"response","command":"prompt","success":true,"data":{"agentInvoked":false}}',
+    '{"id":9,"type":"response","command":"prompt","success":true,"data":{"agentInvoked": false}}'
+  ]) {
+    const tracker = new SettlementTracker();
+    const res = tracker.handleDownstreamFrame(response);
+    assert.equal(res.handled, true);
+    assert.equal(res.suppress, false); // original response still reaches T3
+    const lines = res.emit.trim().split('\n');
+    assert.equal(lines.length, 2);
+    assert.deepEqual(JSON.parse(lines[0]), JSON.parse(response));
+    const settled = JSON.parse(lines[1]);
+    assert.equal(settled.type, 'agent_settled');
+    assert.equal(settled.aborted, false);
+  }
 });
 
 test('SettlementTracker leaves agent-invoked prompt responses untouched', () => {

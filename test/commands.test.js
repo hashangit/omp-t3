@@ -45,6 +45,26 @@ test('available_commands_update push is cached and suppressed', () => {
   assert.strictEqual(bridge.commands.length, CATALOG.length);
 });
 
+test('a frame that only quotes the catalog-push literal reaches T3', () => {
+  const bridge = new CommandBridge();
+  const quoting = bridge.handleDownstreamFrame(JSON.stringify({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'text_delta',
+      contentIndex: 0,
+      delta: 'omp pushes {"type":"available_commands_update"} at startup'
+    }
+  }));
+  assert.strictEqual(quoting.handled, false);
+  const malformed = bridge.handleDownstreamFrame('not json with "available_commands_update" inside');
+  assert.strictEqual(malformed.handled, false);
+  const push = bridge.handleDownstreamFrame(
+    JSON.stringify({ type: 'available_commands_update', commands: CATALOG })
+  );
+  assert.strictEqual(push.handled, true);
+  assert.strictEqual(bridge.commands.length, CATALOG.length);
+});
+
 // OMP serves skill commands without any path, but T3's Pi driver needs the
 // real SKILL.md location to inline `$name` / `@name` mentions and to scope
 // them; without it T3 falls back to a dangling `pi:skill:<name>` string.

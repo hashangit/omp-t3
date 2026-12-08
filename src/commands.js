@@ -115,17 +115,21 @@ class CommandBridge {
    * @returns {{ handled: boolean, emit?: string }}
    */
   handleDownstreamFrame(line) {
-    // Catalog push: cache it, never forward (T3 polls instead).
+    // Catalog push: cache it, never forward (T3 polls instead). Only a parsed
+    // push is consumed: streamed text or tool output that merely contains the
+    // literal falls through to the checks below.
     if (line.includes('"available_commands_update"')) {
       try {
         const parsed = JSON.parse(line);
-        if (parsed.type === 'available_commands_update' && Array.isArray(parsed.commands)) {
-          this.commands = enrichSkillCommands(parsed.commands, this.cwd);
+        if (parsed.type === 'available_commands_update') {
+          if (Array.isArray(parsed.commands)) {
+            this.commands = enrichSkillCommands(parsed.commands, this.cwd);
+          }
+          return { handled: true };
         }
       } catch {
-        // Malformed push: leave cache untouched, still suppress the frame.
+        // Not JSON: falls through.
       }
-      return { handled: true };
     }
 
     // Response to our own injected refresh request: cache and complete the

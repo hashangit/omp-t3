@@ -54,12 +54,6 @@
  */
 const SUBAGENT_EVENT_TYPES = new Set(['subagent_lifecycle', 'subagent_progress', 'subagent_event']);
 
-/** omp SubagentStatus/SubagentLifecycleStatus values that end a child. */
-function isTerminalStatus(status) {
-  return status === 'completed' || status === 'done' || status === 'success'
-    || status === 'aborted' || status === 'failed' || status === 'error';
-}
-
 /**
  * Maps a terminal omp status onto the entry fields it implies. Non-terminal
  * statuses map to { finished: false }.

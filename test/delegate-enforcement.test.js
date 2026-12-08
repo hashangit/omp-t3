@@ -13,6 +13,7 @@ test('enforcement: default launch injects the task-free tools list and the polic
   assert.notEqual(toolsIdx, -1, '--tools injected');
   const list = ompArgs[toolsIdx + 1].split(',');
   assert.equal(list.includes('task'), false, 'native task tool removed');
+  assert.equal(list.includes('ask'), false, 'ask removed: T3 Code cannot show the dialog omp sends for it');
   assert.equal(list.includes('computer'), false, 'computer stays at its omp default (off)');
   for (const t of ['read', 'bash', 'edit', 'write', 'grep', 'glob', 'todo', 'web_search']) {
     assert.equal(list.includes(t), true, `${t} stays enabled`);
@@ -20,6 +21,17 @@ test('enforcement: default launch injects the task-free tools list and the polic
   const policyIdx = ompArgs.indexOf('--append-system-prompt');
   assert.notEqual(policyIdx, -1, 'policy appended');
   assert.ok(ompArgs[policyIdx + 1].includes('delegate_task'), 'policy routes to delegate_task');
+  assert.ok(ompArgs[policyIdx + 1].includes('the `ask` tool is not available'), 'policy says how to ask the user');
+});
+
+// FR1: omp 19.2.0+ rejects --extension in a --no-tools session, so even the
+// active default policy must add nothing there (cli.test.js pins the same
+// shape with the policy disabled; this one proves the suppression is
+// unconditional). See the fail-closed task guard in parseArgs.
+test('enforcement: --no-tools launches carry no policy extension, appendix, or tool list', () => {
+  const { ompArgs, delegation } = parseArgs(['--mode', 'rpc', '--no-session', '--offline', '--no-extensions', '--no-tools']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-session', '--no-extensions', '--no-tools']);
+  assert.equal(delegation.injectedTools, false);
 });
 
 test('enforcement: routing opt-out keeps model restrictions active', () => {

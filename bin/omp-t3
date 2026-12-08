@@ -3,6 +3,7 @@
 
 const { parseArgs, resolveOmpPath, shimVersionInfo } = require('../src/cli.js');
 const { execSync, spawn } = require('node:child_process');
+const path = require('node:path');
 const { spawnAndProxy } = require('../src/proxy.js');
 const { adaptT3ExtensionArgs, readDeferralLedger } = require('../src/extension_compat.js');
 const { setupSessionSymlink } = require('../src/symlink.js');
@@ -49,7 +50,7 @@ T3 Code Setup:
 Commands & Flags:
   update [--self]    Self-update: reports the detected install channel and the
                      exact update command; add --yes to actually run it
-  --check            Verify omp installation, model discovery, and symlinks
+  --check            Verify omp installation, model discovery, T3's launch shapes, and symlinks
   --setup-symlink    Create ~/.pi/agent/sessions symlink for T3 Usage Dashboard
   --version, -v      Show version information
   --help, -h         Show this help message
@@ -70,6 +71,10 @@ Environment:
   policy. Otherwise target.model is required and native task is blocked.
 
 Explicit --tools lists override tool-list injection. Model restrictions remain active.
+A --no-tools session gets no policy extension, tool list, or prompt appendix. --no-tools
+together with task in --tools is refused while the model policy is on.
+The default tool list omits ask, whose dialog T3 Code cannot show. An explicit
+--tools list that names ask restores it.
 Other flags (e.g. --session, --fork, --hide-thinking) are forwarded to omp.
 When --mode rpc is received from T3 Code, it is automatically rewritten to --mode rpc-ui.
 `);
@@ -159,14 +164,81 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
       }
     }
 
-    console.log('--------------------------------------------');
-    if (hasErrors) {
-      console.error('Integration checks failed.');
+    // 6. Launch shapes: start this launcher with the exact argv T3 Code uses
+    //    and require a `ready` frame from each. The checks above say nothing
+    //    about RPC startup: 1.5.2 passed them while this shape exited with code 2.
+    const launcherPath = path.join(__dirname, 'omp-t3');
+    const shapes = [
+      // T3 Code 0.1.15 thread-title / branch-name generation.
+      ['--mode', 'rpc', '--no-session', '--offline', '--no-extensions', '--no-tools'],
+      // T3 Code default chat.
+      ['--mode', 'rpc', '--no-session']
+    ];
+    // The shim forwards SIGTERM to omp; escalate to SIGKILL so no omp process
+    // outlives this step whatever the launcher does. Timers always cleared.
+    const stopShape = (child) => new Promise((resolve) => {
+      const escalate = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }, 3000);
+      const gone = () => { clearTimeout(escalate); resolve(); };
+      if (child.exitCode !== null || child.signalCode !== null) { gone(); return; }
+      child.once('close', gone);
+      try { child.kill('SIGTERM'); } catch { gone(); }
+    });
+    const runShape = (args) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [launcherPath, ...args], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env }
+      });
+      let stdout = '';
+      let stderr = '';
+      let done = false;
+      const finish = (outcome) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ ...outcome, child });
+      };
+      const timer = setTimeout(() => finish({ reason: 'timed out' }), 20000);
+      child.stdout.on('data', (data) => {
+        stdout += data;
+        if (stdout.includes('"type":"ready"')) finish({ reason: null });
+      });
+      child.stderr.on('data', (data) => { stderr += data; });
+      child.once('error', (err) => finish({ reason: err.message }));
+      child.once('close', (code, signal) => {
+        const firstStderr = stderr.split('\n').map((l) => l.trim()).find((l) => l);
+        finish({
+          reason: firstStderr
+            ? firstStderr.replace(/[\u0000-\u001f\u007f]/g, '?')
+            : signal ? `exit signal ${signal}` : `exit code ${code}`
+        });
+      });
+    });
+    (async () => {
+      for (const args of shapes) {
+        const { reason, child } = await runShape(args);
+        await stopShape(child);
+        const label = args.join(' ');
+        if (reason === null) {
+          console.log(`[PASS] Launch shape "${label}": reached ready`);
+        } else {
+          console.error(`[FAIL] Launch shape "${label}": ${reason}`);
+          hasErrors = true;
+        }
+      }
+      console.log('--------------------------------------------');
+      if (hasErrors) {
+        console.error('Integration checks failed.');
+        process.exit(1);
+      } else {
+        console.log('All checks passed! omp-t3 is ready for T3 Code.');
+        process.exit(0);
+      }
+    })().catch((err) => {
+      console.error(`[FAIL] Launch shape step: ${err.message}`);
       process.exit(1);
-    } else {
-      console.log('All checks passed! omp-t3 is ready for T3 Code.');
-      process.exit(0);
-    }
+    });
     break;
   }
 

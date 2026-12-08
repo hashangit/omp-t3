@@ -45,8 +45,12 @@ setInterval(()=>{},1000);
   let stdout='', stderr='';
   child.stdout.on('data', d=>{stdout+=d;});
   child.stderr.on('data', d=>{stderr+=d;});
+  // A dead launcher's pid can be recycled as a pgid; signalling it then hits
+  // strangers (EPERM). Only signal a group whose child is still running.
+  let exitedAlready = false;
+  child.once('exit', () => { exitedAlready = true; });
   const exited = new Promise(resolve=>child.once('close', code=>resolve(code)));
-  const killOwnGroup = ()=>{try {process.kill(-child.pid,'SIGKILL');} catch(err) {if(err.code!=='ESRCH') throw err;}};
+  const killOwnGroup = ()=>{if (exitedAlready) return; try {process.kill(-child.pid,'SIGKILL');} catch(err) {if(err.code!=='ESRCH') throw err;}};
   t.after(async()=>{killOwnGroup(); await exited; fs.rmSync(dir,{recursive:true,force:true});});
   await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error('Launcher timed out: '+stderr)),7000);
@@ -173,4 +177,45 @@ test('clearing both lists and routing opt-out restores stock launch behavior', a
  });
  assert.equal(result.launches.length,1);
  assert.deepEqual(result.launches[0],['--mode','rpc-ui','--append-system-prompt','USER RULE']);
+});
+
+// T3 Code 0.1.15 runs thread titles and branch names as
+// --mode rpc --no-session --offline --no-extensions --no-tools. omp 19.2.0+
+// rejects --extension in such a session, so the shim must inject nothing and
+// launch straight through (issue #9: every such run used to exit 2).
+test('launcher starts T3 text-generation runs (--no-tools) directly with nothing injected',async t=>{
+ const result=await runLauncher(t,'none',['--no-session','--offline','--no-extensions','--no-tools']);
+ assert.match(result.stdout,/"type":"ready"/);
+ assert.equal(result.launches.length,1,'the policy extension cannot load here, so no probe');
+ assert.deepEqual(result.launches[0],['--mode','rpc-ui','--no-session','--no-extensions','--no-tools']);
+});
+
+// A fake omp that never reaches ready must turn the --check launch-shape step
+// into a failure (exit 1), not a pass. This fake exits like omp 19.2.0+ does
+// on a rejected flag combination, so the step fails fast on its stderr line.
+test('--check exits 1 with a [FAIL] Launch shape line when omp never reaches ready', async t => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ompt3-check-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const fake=path.join(dir,'omp');
+ fs.writeFileSync(fake,`#!${process.execPath}
+const args=process.argv.slice(2);
+if (args.includes('--version')) { console.log('omp/18.12.6'); process.exit(0); }
+if (args[0]==='models') { console.log('[]'); process.exit(0); }
+console.error('Error: simulated startup failure.');
+process.exit(2);
+`);
+ fs.chmodSync(fake,0o755);
+ const child=spawn(process.execPath,[path.resolve('bin/omp-t3'),'--check'],{
+  env:{...process.env,OMP_PATH:fake,OMPT3_DELEGATE_TASKS:'1',OMPT3_MAX_SUBAGENTS:''},
+  stdio:['pipe','pipe','pipe']
+ });
+ let stdout='',stderr='';
+ child.stdout.on('data',d=>{stdout+=d;});
+ child.stderr.on('data',d=>{stderr+=d;});
+ const code=await new Promise(resolve=>child.once('close',resolve));
+ assert.equal(code,1,'a never-ready omp must fail --check. stdout: '+stdout);
+ assert.match(stderr,/\[FAIL\] Launch shape "--mode rpc --no-session --offline --no-extensions --no-tools": /);
+ assert.match(stderr,/\[FAIL\] Launch shape "--mode rpc --no-session": /);
+ assert.doesNotMatch(stderr,/\[PASS\] Launch shape/);
+ assert.doesNotMatch(stdout,/\[PASS\] Launch shape/);
 });

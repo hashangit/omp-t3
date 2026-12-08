@@ -11,21 +11,25 @@ const { createSubagentPolicy, subagentPolicyArgs } = require('./subagent_policy.
 /**
  * Built-in tools enabled for T3-mediated sessions when delegation
  * enforcement is on (default): the host-valid subset of omp's built-in
- * registry MINUS `task` — the in-process subagent spawner. Derived per
- * launch by the bin/omp-t3 pre-flight prune loop (omp's validator names
- * exactly which entries are unknown/unavailable on the running host), so
- * host and version differences self-correct. Setup-gated plugins (python,
- * notebook, browser, computer) are never in the registry.
+ * registry MINUS `task` and `ask`. `task` is the in-process subagent spawner
+ * (delegation goes through T3 Code instead). Since omp 19.1.0 `ask` sends one
+ * HTML form over RPC that T3 Code's Pi adapter neither shows nor answers, so
+ * a call would wait forever; DELEGATION_POLICY tells the model to ask in
+ * plain text. Derived per launch by the bin/omp-t3 pre-flight prune loop
+ * (omp's validator names exactly which entries are unknown/unavailable on the
+ * running host), so host and version differences self-correct. Setup-gated
+ * plugins (python, notebook, browser, computer) are never in the registry.
  */
 const DEFAULT_TOOLS = [
   'read', 'bash', 'edit', 'write', 'grep', 'glob', 'lsp', 'ast_edit',
-  'ask', 'debug', 'eval', 'find', 'wait', 'todo', 'web_search'
+  'debug', 'eval', 'find', 'wait', 'todo', 'web_search'
 ];
 
 /**
  * System-prompt appendix injected with delegation enforcement: routes
  * subagent-shaped work to T3's delegate_task MCP tool (isolated, openable
- * child threads) instead of the removed in-process path.
+ * child threads) instead of the removed in-process path, and says how to ask
+ * the user without the removed `ask` tool.
  */
 const DELEGATION_POLICY = [
   '## Delegation policy (this session runs inside T3 Code)',
@@ -33,7 +37,8 @@ const DELEGATION_POLICY = [
   'In-process subagents are disabled in this session. When the user asks for subagents, delegates, reviewers, or parallel workers — or when a task is large enough to delegate — use the T3 `delegate_task` MCP tool.',
   'Each delegation becomes an isolated, openable T3 thread with its own provider scope; results return to this thread automatically.',
   'Do your own quick, direct work (reads, searches, edits, short commands) with your regular tools instead of delegating.',
-  'Do not attempt to use an in-process `task`-style subagent tool: it is intentionally unavailable here.'
+  'Do not attempt to use an in-process `task`-style subagent tool: it is intentionally unavailable here.',
+  'To ask the user something, end your reply with the question in plain text: the `ask` tool is not available in this session.'
 ].join('\n');
 
 function appendSystemPrompt(args, text) {
@@ -92,12 +97,16 @@ function parseArgs(argv) {
   const rewritten = [];
   let modeFound = false;
   let toolsFound = false;
+  // The exact --no-tools token: omp 19.2.0+ forbids --extension/-e/--hook in
+  // such a session, so the model policy cannot load there (see below).
+  let noTools = false;
+  // Whether any explicit --tools list names `task`, for the --no-tools guard.
+  let toolsListHasTask = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
 
     if (arg === '--mode') {
-      const modeValue = argv[i + 1];
       modeFound = true;
       i++; // skip next arg
 
@@ -109,6 +118,8 @@ function parseArgs(argv) {
     } else if (arg === '--tools' || arg.startsWith('--tools=')) {
       // An explicit tools list wins: the user scoped the toolset, we keep it.
       toolsFound = true;
+      const listValue = arg === '--tools' && i + 1 < argv.length ? argv[i + 1] : arg.slice('--tools='.length);
+      toolsListHasTask = toolsListHasTask || listValue.split(',').map((name) => name.trim()).includes('task');
       rewritten.push(arg);
       if (arg === '--tools' && i + 1 < argv.length) rewritten.push(argv[++i]);
     } else if (arg === '--append-system-prompt' || arg.startsWith('--append-system-prompt=')) {
@@ -120,15 +131,16 @@ function parseArgs(argv) {
         rewritten.push(arg);
       }
     } else if (arg === '--offline') {
-      // T3 Code (Pi driver) adds --offline to short-lived launches: the
-      // provider-manifest discovery probe and per-workspace command discovery
-      // both spawn `--mode rpc --no-session --offline`. Stock Pi knows the
-      // flag (no provider connections); omp does not and exits on sight, so
-      // the probe dies before answering get_state/get_commands and T3 caches
-      // an empty skill/slash-command catalog ("No skills found"). omp's RPC
-      // startup is already local for discovery purposes, so the correct
-      // translation is to drop the flag rather than forward it.
+      // T3 Code (Pi driver) adds --offline to short-lived launches (its
+      // provider-manifest discovery probe and text generation spawn
+      // `--mode rpc --no-session --offline`), where stock Pi's flag means no
+      // provider connections. omp's own --offline (since 18.20.1) means
+      // something else: keep auxiliary services on the active model's
+      // provider. Forwarding it would change the launch T3 Code asked for,
+      // and omp's RPC startup is already local for discovery purposes, so
+      // the correct translation is to drop the flag.
     } else {
+      if (arg === '--no-tools') noTools = true;
       rewritten.push(arg);
     }
   }
@@ -145,12 +157,23 @@ function parseArgs(argv) {
   // T3's delegate_task MCP tool (isolated, openable child threads). See
   // README "Delegation enforcement".
   // Model restrictions are independent of delegation routing, explicit tool
-  // lists, and readiness fallback. Keep them on every launch path.
+  // lists, and readiness fallback. Keep them on every launch path — except
+  // `--no-tools` (T3 Code's short-lived text-generation runs): omp 19.2.0+
+  // rejects --extension there, so the guard hook cannot load, and with no
+  // tools at all nothing can delegate — appending the policy text would only
+  // tax every title/branch-name call. The one guardable hole is closed
+  // below: an explicit list containing `task` fails the launch instead of
+  // starting native subagents the policy cannot police.
   const modelPolicy = createSubagentPolicy();
-  appendSystemPrompt(rewritten, modelPolicy.prompt);
-  rewritten.push(...subagentPolicyArgs(modelPolicy));
+  if (noTools && modelPolicy.active && toolsListHasTask) {
+    throw new Error('--no-tools cannot enforce the subagent model policy: omp forbids --extension in a --no-tools session, so the native task tool cannot be guarded. Remove `task` from --tools or drop --no-tools.');
+  }
+  if (!noTools) {
+    appendSystemPrompt(rewritten, modelPolicy.prompt);
+    rewritten.push(...subagentPolicyArgs(modelPolicy));
+  }
   const fallbackArgs = rewritten.slice();
-  const injectedTools = process.env.OMPT3_DELEGATE_TASKS !== '0' && !toolsFound;
+  const injectedTools = !noTools && process.env.OMPT3_DELEGATE_TASKS !== '0' && !toolsFound;
   if (injectedTools) {
     rewritten.push('--tools', DEFAULT_TOOLS.join(','));
     appendSystemPrompt(rewritten, DELEGATION_POLICY);

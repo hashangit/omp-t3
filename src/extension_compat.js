@@ -30,7 +30,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
 const { createSubagentPolicy, policyRuntimeSource } = require('./subagent_policy.js');
 
 const T3_EXTENSION_BASENAME = 'pi-t3-mcp-extension.ts';
@@ -70,9 +69,9 @@ function defaultAgentDbPath() {
   return path.join(os.homedir(), '.omp', 'agent', 'agent.db');
 }
 
-/** Ledger key omp records startup-safety under: extension_startup:v1:<path>. */
-function deferralLedgerKey(extensionPath) {
-  return `extension_startup:v1:${extensionPath}`;
+/** Ledger key omp records startup-safety under: extension_startup:v<N>:<path>. */
+function deferralLedgerKey(extensionPath, version = 1) {
+  return `extension_startup:v${version}:${extensionPath}`;
 }
 
 /**
@@ -80,15 +79,18 @@ function deferralLedgerKey(extensionPath) {
  * (feature 002 US8/FR12 --check verification).
  *
  * omp writes, into its local agent.db `cache` table, a row per extension it
- * has evaluated for deferred startup: value is
- * `{ fingerprint: "<bytes>:<mtimeMs>", deferrable: <bool> }`. After two
- * consecutive launches with an unchanged file the row exists with
+ * has evaluated for deferred startup: key is `extension_startup:v<N>:<path>`
+ * (N = omp's ledger format version, v1 -> v3 over releases), value is
+ * `{ fingerprint: "<bytes>:<mtimeMs>", deferrable: <bool> }`. Old-format rows
+ * stay behind when omp bumps N, so the highest-N row for the path is the live
+ * one. After two consecutive launches with an unchanged file that row has
  * `deferrable: true` — the proof that deferred loading is active and the
  * extension's tool registration is not delaying the first message.
  *
  * Best-effort by design: any failure (node:sqlite unavailable, db missing,
  * row absent) is reported as data, never thrown — `--check` degrades to WARN,
- * the proxy path never calls this.
+ * the proxy path never calls this. node:sqlite is required lazily here so
+ * every other command (and the whole suite) runs on Node without the module.
  * @param {{ extensionPath?: string, agentDbPath?: string }} [options]
  * @returns {{
  *   extensionPath: string, dbPath: string,
@@ -115,14 +117,38 @@ function readDeferralLedger(options = {}) {
     return result;
   }
 
+  let DatabaseSync;
   try {
-    const db = new DatabaseSync(dbPath);
+    ({ DatabaseSync } = require('node:sqlite'));
+  } catch {
+    result.error = `node:sqlite is unavailable on Node ${process.version} (needs 22.13 or newer)`;
+    return result;
+  }
+
+  try {
+    // Read-only so --check never touches (or write-locks) omp's live agent.db.
+    const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const row = db.prepare('SELECT value FROM cache WHERE key = ?').get(deferralLedgerKey(extensionPath));
-      if (row && typeof row.value === 'string') {
+      const rows = db.prepare('SELECT key, value FROM cache WHERE key LIKE ?').all('extension_startup:v%');
+      // omp versions the key format (extension_startup:v<N>:<path>) and leaves
+      // old-format rows behind; the highest N is the live row for this path.
+      const prefix = 'extension_startup:v';
+      let newest = null;
+      let newestVersion = 0;
+      for (const row of rows) {
+        if (typeof row.value !== 'string') continue;
+        const rest = row.key.startsWith(prefix) ? row.key.slice(prefix.length) : null;
+        const sep = rest === null ? -1 : rest.indexOf(':');
+        if (sep === -1 || rest.slice(sep + 1) !== extensionPath) continue;
+        const version = Number(rest.slice(0, sep));
+        if (!Number.isInteger(version) || version <= newestVersion) continue;
+        newestVersion = version;
+        newest = row.value;
+      }
+      if (newest !== null) {
         result.found = true;
         try {
-          const parsed = JSON.parse(row.value);
+          const parsed = JSON.parse(newest);
           result.deferrable = parsed.deferrable === true;
           result.fingerprint = typeof parsed.fingerprint === 'string' ? parsed.fingerprint : null;
         } catch {

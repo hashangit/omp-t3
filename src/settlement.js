@@ -10,6 +10,14 @@ class SettlementTracker {
     // handler awaits the whole compaction and answers with a single response
     // record - it never emits auto_compaction_start/end for manual compaction.
     this.pendingManualCompact = false;
+    // Outcome remembered from omp's manual_compaction_end frame. Current omp
+    // releases wrap a manual /compact in manual_compaction_start/end frames
+    // T3 has no concept of: both are consumed here, and the remembered end
+    // outcome orders the synthesized pair. Cleared when the compact completes
+    // or a new request arrives, so it never leaks into the next compaction.
+    this.manualCompactSkipped = false;
+    this.manualCompactAborted = false;
+    this.manualCompactErrorMessage = null;
     // Held auto_compaction_start line awaiting its end frame (skipped-pair
     // suppression - see handleDownstreamFrame).
     this.bufferedCompactionStart = null;
@@ -81,6 +89,11 @@ class SettlementTracker {
       // start card now; handleDownstreamFrame synthesizes the end card when
       // omp answers.
       this.pendingManualCompact = true;
+      // A fresh request starts a clean compaction: drop any outcome
+      // remembered from a compact whose response never arrived.
+      this.manualCompactSkipped = false;
+      this.manualCompactAborted = false;
+      this.manualCompactErrorMessage = null;
       return {
         emit: JSON.stringify({
           type: 'compaction_start',
@@ -118,8 +131,16 @@ class SettlementTracker {
   /**
    * Completes the synthesized manual-compaction event pair: when omp's
    * `command:"compact"` response crosses downstream, emit a Pi-contract
-   * `compaction_end` before it. The response itself is still forwarded
+   * `compaction_end` around it. The response itself is always forwarded
    * (T3 matches it to clear its in-flight flag and schedule its settle probe).
+   * A remembered manual_compaction_end outcome (current omp) picks the order
+   * and shape: a skipped compaction closes AFTER the response line with the
+   * skip reason as result.summary — T3 renders a result-less compaction_end
+   * as failed, and marks the whole turn failed on the failed response only
+   * when no compaction is active, so the start card must still be open when
+   * the response arrives. An aborted compaction closes BEFORE the response
+   * as aborted. Without a remembered outcome (older omp, or an end frame
+   * with neither flag) the end closes before the response exactly as before.
    * @param {string} line Raw line emitted by OMP
    * @returns {{ handled: boolean, suppress?: boolean, emit?: string }}
    */
@@ -135,9 +156,48 @@ class SettlementTracker {
     ) return { handled: false };
 
     this.pendingManualCompact = false;
-    let end;
+    // Snapshot and clear the remembered manual_compaction_end outcome: it
+    // describes this compact alone and must not leak into the next one.
+    const skipped = this.manualCompactSkipped;
+    const aborted = this.manualCompactAborted;
+    const rememberedError = this.manualCompactErrorMessage;
+    this.manualCompactSkipped = false;
+    this.manualCompactAborted = false;
+    this.manualCompactErrorMessage = null;
+
+    let parsed = null;
     try {
-      const parsed = JSON.parse(line);
+      parsed = JSON.parse(line);
+    } catch {
+      parsed = null;
+    }
+    const responseError =
+      parsed && typeof parsed.error === 'string' && parsed.error
+        ? parsed.error
+        : null;
+
+    if (skipped) {
+      // Benign skip (e.g. "Nothing to compact (session too small)"): hand
+      // T3 a completed card whose summary states why nothing was compacted.
+      const end = {
+        type: 'compaction_end',
+        aborted: false,
+        willRetry: false,
+        result: {
+          summary: responseError || rememberedError || 'Context compacted.'
+        }
+      };
+      return { handled: true, emit: line + '\n' + JSON.stringify(end) + '\n' };
+    }
+    if (aborted) {
+      // The compaction was aborted: close the card as aborted BEFORE the
+      // response line (T3 renders the stopped card), response still forwarded.
+      const end = { type: 'compaction_end', aborted: true, willRetry: false };
+      return { handled: true, emit: JSON.stringify(end) + '\n' + line + '\n' };
+    }
+
+    let end;
+    if (parsed) {
       if (parsed.success === false) {
         end = {
           type: 'compaction_end',
@@ -159,7 +219,7 @@ class SettlementTracker {
         }
         end = { type: 'compaction_end', aborted: false, willRetry: false, result };
       }
-    } catch {
+    } else {
       // Non-JSON response shape: still close the card so the T3 turn can settle
       end = {
         type: 'compaction_end',
@@ -183,6 +243,33 @@ class SettlementTracker {
       if (compactResult.handled) {
         return compactResult;
       }
+    }
+
+    // Current omp releases wrap a manual /compact in explicit lifecycle frames. Both
+    // types are omp-only vocabulary T3 never asked for: consume them (never
+    // forward). While a manual compact is pending, remember the end frame's
+    // outcome so handleManualCompactResponse can order the synthesized
+    // compaction_end around omp's compact response.
+    if (line.includes('"type":"manual_compaction_start"') || line.includes('"type": "manual_compaction_start"')) {
+      return { handled: true, suppress: true };
+    }
+    if (line.includes('"type":"manual_compaction_end"') || line.includes('"type": "manual_compaction_end"')) {
+      if (this.pendingManualCompact) {
+        let endFrame = null;
+        try {
+          endFrame = JSON.parse(line);
+        } catch {
+          endFrame = null;
+        }
+        if (endFrame && typeof endFrame === 'object') {
+          this.manualCompactSkipped = endFrame.skipped === true;
+          this.manualCompactAborted = endFrame.aborted === true;
+          if (typeof endFrame.errorMessage === 'string' && endFrame.errorMessage) {
+            this.manualCompactErrorMessage = endFrame.errorMessage;
+          }
+        }
+      }
+      return { handled: true, suppress: true };
     }
 
     // Agent cycle boundaries. Top-level type comparison (never substring):
@@ -237,7 +324,7 @@ class SettlementTracker {
     // no session_settled ever follow, and T3's own command-only settle probe
     // is suppressed once the turn has rendered output. Synthesize the
     // terminal agent_settled here; forward the original response untouched.
-    if (line.includes('"agentInvoked":false')) {
+    if (line.includes('"agentInvoked":false') || line.includes('"agentInvoked": false')) {
       try {
         const parsed = JSON.parse(line);
         if (

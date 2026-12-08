@@ -52,6 +52,48 @@ test('parseArgs keeps --no-session when dropping --offline (discovery launch par
   assert.deepEqual(result.ompArgs, ['--mode', 'rpc-ui', '--no-session']);
 });
 
+// T3 Code 0.1.15 runs thread titles and branch names as a --no-tools RPC
+// session. omp 19.2.0+ rejects --no-tools combined with --extension, so the
+// shim adds nothing there: no policy extension, no prompt appendix, no tool
+// list, and no readiness probe.
+test('parseArgs adds nothing to a --no-tools launch (T3 text-generation shape)', () => {
+  const { ompArgs, delegation } = parseArgs(['--mode', 'rpc', '--no-session', '--offline', '--no-extensions', '--no-tools']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-session', '--no-extensions', '--no-tools']);
+  assert.equal(delegation.injectedTools, false);
+});
+
+test('parseArgs refuses --no-tools with an explicit task tool while the model policy is active', () => {
+  delete process.env.OMPT3_SUBAGENT_ALLOWED_MODELS;
+  delete process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS;
+  try {
+    for (const argv of [
+      ['--no-tools', '--tools', 'read,task'],
+      ['--no-tools', '--tools=read,task'],
+      // Every --tools flag counts, and padded names still name the tool.
+      ['--no-tools', '--tools', 'read', '--tools', 'bash,task'],
+      ['--no-tools', '--tools', 'read, task']
+    ]) {
+      assert.throws(() => parseArgs(argv), (err) =>
+        err.message.startsWith('--no-tools cannot enforce the subagent model policy:') &&
+        err.message.includes('Remove `task` from --tools or drop --no-tools'));
+    }
+  } finally {
+    process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = '';
+    process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS = '';
+  }
+});
+
+test('parseArgs passes --no-tools --tools through unchanged when the model policy is off', () => {
+  const { ompArgs, delegation } = parseArgs(['--no-tools', '--tools', 'read,task']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-tools', '--tools', 'read,task']);
+  assert.equal(delegation.injectedTools, false);
+});
+
+test('parseArgs preserves the --tools=<value> form on a --no-tools launch', () => {
+  const { ompArgs } = parseArgs(['--no-tools', '--tools=read,bash']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-tools', '--tools=read,bash']);
+});
+
 test('parseArgs detects helper flags', () => {
   assert.equal(parseArgs(['--version']).action, 'version');
   assert.equal(parseArgs(['-v']).action, 'version');

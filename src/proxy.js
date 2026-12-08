@@ -81,6 +81,18 @@ function createProxyPipeline(options) {
       terminal: false
     });
 
+    // T3 Code closing its side of the pipe ends the session: end omp's stdin
+    // once so omp exits on its own and child 'close' in spawnAndProxy finishes
+    // the shutdown. Without this the shim and omp, including any bash jobs it
+    // runs, outlive their T3 Code session. Later close events (stop() after
+    // the child exited) must be no-ops.
+    let clientEofHandled = false;
+    rlClient.on('close', () => {
+      if (clientEofHandled) return;
+      clientEofHandled = true;
+      if (typeof childIn.end === 'function') childIn.end();
+    });
+
     rlChild = readline.createInterface({
       input: childOut,
       crlfDelay: Infinity,

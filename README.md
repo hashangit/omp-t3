@@ -24,6 +24,8 @@ Install globally using npm:
 npm install -g omp-t3
 ```
 
+The shim needs Node 20 or newer. Only the deferral line of `omp-t3 --check` needs Node 22.13 or newer; on older Node it prints a WARN.
+
 ### With Homebrew
 
 Install from the tap:
@@ -71,6 +73,8 @@ The check verifies that:
 - The `omp` binary exists in your `$PATH` and responds to CLI queries.
 - Model discovery runs and produces a payload well below the 1 MB transport ceiling.
 - The session directory link between `~/.pi/agent/sessions` and `~/.omp/agent/sessions` is active, allowing T3 Code's usage view to read historical token metrics.
+- Both launch shapes T3 Code uses reach omp's `ready` frame: the default chat launch, and the tool-less launch T3 Code uses for thread titles and branch names.
+- omp has deferred the adapted T3 extension's startup, so loading it does not delay the first message (this one line needs Node 22.13 or newer; older Node prints a WARN for it).
 
 ---
 
@@ -112,9 +116,9 @@ The check verifies that:
 ### Protocol translation
 
 - **CLI rewrite:** Converts incoming `--mode rpc` to `--mode rpc-ui` so `omp` emits permission requests instead of suppressing them.
-- **Version reporting:** T3's provider probe runs `--version` and requires a semver >= 0.80.5. The shim versions itself as `<pi-major>.<pi-minor>.<pi-patch>-<iteration>` (e.g. `1.3.0-1`): the first three segments track the upstream Pi release it targets, the prerelease counter is the shim's own publish iteration. `--version` prints the Pi base on line 1 (what T3's gate parses) and the full identity on line 2 — fully offline and instant.
+- **Version reporting:** T3 Code reads `--version` and shows a behind-latest advisory when the reported version is older than the newest `@earendil-works/pi-coding-agent` release it knows about. The shim versions itself as `<pi-major>.<pi-minor>.<pi-patch>-<iteration>` (e.g. `1.3.0-1`): the first three segments track the upstream Pi release it targets, the prerelease counter is the shim's own publish iteration. `--version` prints the Pi base on line 1 (the version T3 Code compares) and the full identity on line 2 — fully offline and instant.
 - **Settlement mapping (session mirroring):** Captures `prompt_result` status, catches `session_settled`, and emits `agent_settled` with the right `aborted` boolean so T3 Code marks the turn complete. Injects `pendingMessageCount` (omp's `queuedMessageCount` **plus** `hasPendingAsyncWork`) into `get_state` responses, which T3's settle probe reads — pending background jobs and detached subagents hold the run open exactly as long as omp holds the session unsettled. The T3 run therefore *mirrors* the omp session: omp ends every model cycle (prompt turn, steered reply, background-wake reply) with `agent_end` but withholds `session_settled` while background work is pending, so the run stays open across the pause, the wake cycle delivers its results *into* the still-active run, and the translated `session_settled` finalizes it once drained. **Stop always wins:** an abort while a cycle is open synthesizes the terminal from that cycle's `agent_end`, and an abort of a paused run (no cycle open — no `agent_end` will ever come) synthesizes it immediately, so stopping never hangs. Whether the session's pending work survives a stop is T3's call, not the shim's: a graceful interrupt (no runtime restart) leaves it alive for the thread (verified on the wire against omp 18.12.0), while an interrupt that requests a runtime restart terminates the provider process tree and takes the pending work with it (verified live through T3's thread-interrupt API — the tree dies, no rogues remain, and the next message respawns the provider with full session continuity).
-- **Compaction mapping:** Renames omp's `auto_compaction_start`/`auto_compaction_end` frames (auto-compaction mid-run) to the Pi names `compaction_start`/`compaction_end`. omp's method-cascade attempts that end `skipped:true` (no result) are dropped entirely — T3 would otherwise render each as "Context compaction failed". For **manual** `/compact`, omp emits no compaction events at all (its RPC handler answers once when done), so the shim synthesizes the `compaction_start`/`compaction_end` event pair around omp's single response — giving T3 Code a live compaction card instead of silence, and keeping omp's benign "Nothing to compact (session too small)" from failing the whole turn.
+- **Compaction mapping:** Renames omp's `auto_compaction_start`/`auto_compaction_end` frames (auto-compaction mid-run) to the Pi names `compaction_start`/`compaction_end`. omp's method-cascade attempts that end `skipped:true` (no result) are dropped entirely — T3 would otherwise render each as "Context compaction failed". For **manual** `/compact`, omp's RPC handler answers once when done, so the shim synthesizes the `compaction_start`/`compaction_end` event pair around that response, giving T3 Code a live compaction card instead of silence. Current omp releases also emit `manual_compaction_start`/`manual_compaction_end`; the shim consumes both and never forwards them. When omp reports the compaction as skipped ("Nothing to compact (session too small)"), the card completes with that reason as its summary instead of failing the turn.
 - **Model catalog pruning:** Queries `omp models --json`, drops pricing arrays and verbose schemas, and returns clean entries with both `data.models` and top-level `models`.
 - **Stale-safe model fallback:** Every successful discovery persists the catalog to `~/.cache/omp-t3/models.json`. If live discovery later fails, the shim serves the last discovered list (flagged `stale: true` on the response, with a stderr notice naming the source) instead of a hardcoded guess; a builtin minimal list is the absolute last resort on first run.
 - **Contract drift watchdog:** Every cleanly settled turn records the working `omp`/shim versions to `~/.local/state/omp-t3/contract-state.json`. If OMP breaks a protocol promise (e.g. stops emitting `session_settled` after announcing settlement) or discovery dies, the shim keeps the turn alive, prints a stderr banner naming the changed side with rollback guidance, and files a rate-limited issue on GitHub with sanitized diagnostics.
@@ -124,6 +128,7 @@ The check verifies that:
 - **T3 extension adaptation:** T3 injects its bundled MCP bridge as a pi extension (`--extension …/pi-t3-mcp-extension.ts` plus `T3_PI_MCP_EXTENSION_PATH`). That extension's `$name` skill inliner resolves skills through Pi's `command.sourceInfo.path`, while OMP's in-process commands expose the same file as `command.path`, so on stock OMP every prompt mentioning `$name` crashed the handler and the skill body was never inlined. The shim rewrites that one extension entry to a shim-managed copy under `~/.cache/omp-t3/` (identical source except `getCommands()` projects `command.path` into `sourceInfo.path`) and repoints `T3_PI_MCP_EXTENSION_PATH` at the copy, keeping the extension's tool-ownership identity checks working. If a T3 update changes the extension source so the known marker no longer matches, the original is passed through untouched with a stderr warning — `$name` inlining then degrades to the old crash instead of running stale adapted code. Other extensions and the `get_commands` menu projection are untouched.
 - **Subagent concurrency cap (opt-in):** Setting `OMPT3_MAX_SUBAGENTS=<N>` in the shim's environment atomically writes `~/.cache/omp-t3/subagent-limits-<N>.yml` (containing omp's `task: maxConcurrency: N`) and appends `--config <that file>` to every spawned omp. omp natively enforces that setting — its task-tool semaphore queues excess spawns until a slot frees — and derives the "Max N concurrent subagents" line of its own system prompt from the same key, so the lead agent is *told* the limit, not just throttled. See [Limiting concurrent subagents](#limiting-concurrent-subagents). Without the variable (or with a non-plain-integer value, warned and ignored) launches are byte-identical to before.
 - **Byte passthrough:** Everything else (token streaming deltas, diff streams, approvals, and terminal signals) passes through without JSON parsing overhead.
+- **Session lifetime:** When T3 Code closes its side of the pipe, the shim closes omp's stdin and omp shuts down, so no omp process outlives its T3 Code session.
 
 ### Limiting concurrent subagents
 
@@ -146,9 +151,13 @@ By default, `omp-t3` supplies a built-in tool list that excludes OMP's in-proces
 
 Set `OMPT3_DELEGATE_TASKS=0` to restore the stock tool list and skip the delegation-routing appendix. An explicit `--tools` list, in either CLI form, also takes precedence over tool-list injection and validation. Explicit lists are passed to OMP unchanged, including any validation errors. The separate subagent model policy still applies in both cases and is appended to any user prompt appendix.
 
+T3 Code starts its thread-title and branch-name generation with `--no-tools`. omp forbids extensions in such a session, so the shim adds nothing to it: no policy extension, no tool list, no prompt appendix. An explicit `--tools` list that names `task` together with `--no-tools` is refused while the model policy is active, because omp cannot load the extension that guards native `task`.
+
 For shim-supplied lists, a startup probe waits up to five seconds for OMP's `ready` frame. OMP's singular or plural unknown-tool errors and unavailable-tool errors prune only the named entries, with at most five probes. A timeout, spawn failure, unrecognized error, or empty remaining list falls back to stock tooling with a stderr warning. Fallback preserves user arguments, the concurrency overlay, and the subagent model policy and its blocking hook. The model policy continues to block native `task` on this path.
 
 The probe starts OMP with the launch arguments and agent directory, so configured extensions and MCP servers may initialize during validation as well as during the final launch. Each probe uses its own process group on Unix, which is terminated before the next launch. A `ready` frame validates startup; it does not guarantee model credentials, quotas, or subsequent requests will succeed.
+
+The default tool list leaves out `ask`. Since omp 19.1.0 the tool sends one HTML form over RPC, and T3 Code's Pi adapter neither shows nor answers that request, so the model asks questions in plain text instead. An explicit `--tools` list that names `ask` restores it.
 
 ### Restricting subagent models
 
@@ -179,8 +188,8 @@ This policy covers tools in OMP sessions launched through this shim. It is not a
 
 | Command | Behavior |
 |---|---|
-| `omp-t3 --version` | Prints the Pi base version on line 1 (what T3's gate parses) and the full shim identity on line 2. Package-derived, offline, instant. |
-| `omp-t3 --check` | Verifies `omp` is reachable, runs test model extraction, validates compatibility signals, and checks the session-directory link. |
+| `omp-t3 --version` | Prints the Pi base version on line 1 (the version T3 Code compares) and the full shim identity on line 2. Package-derived, offline, instant. |
+| `omp-t3 --check` | Verifies `omp` is reachable, runs test model extraction, starts both launch shapes T3 Code uses, and checks the session-directory link. |
 | `omp-t3 --setup-symlink` | Creates `~/.pi/agent/sessions` -> `~/.omp/agent/sessions` for T3 Code's historical usage dashboard. |
 | `omp-t3 --help` | Prints usage instructions and the T3 Code configuration guide. |
 
