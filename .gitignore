@@ -15,14 +15,13 @@ coverage/
 dist/
 build/
 
-#Agents
+# Agent-local skill installs and bridges (never shipped)
 .agents
 .claude
 .cline
 .codex
 .cursor
 .gemini
-.Github
+.github/skills/
 .commandcode
 .opencode
-.agents/
