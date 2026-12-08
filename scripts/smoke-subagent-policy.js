@@ -1,7 +1,8 @@
 'use strict';
 
-// Optional real-OMP probe. Uses local fake model/MCP servers, never a paid API
-// or real child. Requires a bundled T3 extension path, or the old compat cache.
+// Optional real-OMP probe of the subagent model policy. Uses local fake
+// model/MCP servers: no paid API, no real child. Needs an active policy and
+// T3's extension, taken from T3_PI_MCP_EXTENSION_PATH or the shim's cache.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -9,14 +10,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { parseArgs, resolveOmpPath } = require('../src/cli');
-const { adaptT3ExtensionArgs, GET_COMMANDS_MARKER, GET_COMMANDS_REPLACEMENT } = require('../src/extension_compat');
+const { adaptT3ExtensionArgs, defaultCachePath, GET_COMMANDS_REPLACEMENT } = require('../src/extension_compat');
 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-policy-smoke-'));
   const calls = [];
   const frames = [];
   const allowed = { task: 'mock work', target: { providerInstanceId: 'pi', model: 'openrouter/z-ai/glm-5.3-flash', options: { thinking: 'max' } } };
-  let modelTurns = 0;
+  let turnRequests = 0;
   let promptChecked = false;
   let child;
   const server = http.createServer((req, res) => {
@@ -45,7 +46,9 @@ async function main() {
       promptChecked ||= JSON.stringify(input.messages).includes('Subagent model policy (enforced by omp-t3)');
       const chunk = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 0, model: 'mock', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (modelTurns++ === 0) {
+      // OMP probes a new provider with short tool-less prompts before the first
+      // turn, so the turn is identified by its own prompt, not by arrival order.
+      if (JSON.stringify(input.messages).includes('Exercise model restrictions') && turnRequests++ === 0) {
         const requests = [
           ['task', { agent: 'task', task: 'must be blocked' }],
           ['mcp__t3-code__delegate_task', { task: 'missing model' }],
@@ -64,15 +67,19 @@ async function main() {
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
-    const sourcePath = process.env.T3_PI_MCP_EXTENSION_PATH || path.join(os.homedir(), '.cache', 'omp-t3', 'pi-t3-mcp-extension.compat.ts');
-    const source = fs.readFileSync(sourcePath, 'utf8').replace(GET_COMMANDS_REPLACEMENT, () => GET_COMMANDS_MARKER);
-    const original = path.join(dir, 'pi-t3-mcp-extension.ts');
-    fs.writeFileSync(original, source);
+    // The source is T3's bundled extension, or a compat copy: the shim's own
+    // output. A compat copy is used as is; adapting it again would wrap the MCP
+    // client twice and omp would refuse to build it.
+    const sourcePath = process.env.T3_PI_MCP_EXTENSION_PATH || defaultCachePath();
+    const source = fs.readFileSync(sourcePath, 'utf8');
+    const compatCopy = source.includes('ompt3CallTool') || source.includes(GET_COMMANDS_REPLACEMENT);
     fs.mkdirSync(path.join(dir, 'agent'));
     // OMP's documented custom-provider format, docs/models.md in its repo.
     fs.writeFileSync(path.join(dir, 'agent', 'models.yml'), `providers:\n  ompt3-smoke:\n    baseUrl: http://127.0.0.1:${port}/v1\n    api: openai-completions\n    apiKey: mock\n    models:\n      - id: mock\n        name: Mock\n        contextWindow: 128000\n        maxTokens: 4000\n`);
-    const parsed = parseArgs(['--mode', 'rpc', '--no-session', '--no-extensions', '--extension', original, '--provider', 'ompt3-smoke', '--model', 'mock', '--tools', 'task']);
-    const adapted = await adaptT3ExtensionArgs(parsed.ompArgs, { cachePath: path.join(dir, 'compat.ts') });
+    const ompArgs = parseArgs(['--mode', 'rpc', '--no-session', '--no-extensions', '--extension', sourcePath, '--provider', 'ompt3-smoke', '--model', 'mock', '--tools', 'task']).ompArgs;
+    const adapted = compatCopy
+      ? { args: ompArgs, extensionPath: sourcePath }
+      : await adaptT3ExtensionArgs(ompArgs, { cachePath: path.join(dir, 'compat.ts') });
     let stderr = '';
     await new Promise((resolve, reject) => {
       child = spawn(resolveOmpPath(), adapted.args, {
