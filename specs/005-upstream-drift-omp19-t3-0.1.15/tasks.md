@@ -26,5 +26,5 @@ Base: `4a4ad46` (`main`, 1.5.2 formula retarget).
   verify: `npm test`; `npm run check`.
 - [x] T13 A frame that only quotes the catalog-push literal reaches T3 Code (FR10).
   verify: `node --test test/commands.test.js` covers streamed text quoting the literal, a malformed line containing it, and a real push.
-- [ ] T12 Independent fresh-session review of the committed candidate (SC5).
-  verify: review receipts in `Reviews/` seal the candidate commit. The gatekeeper skill package is absent from this checkout; receipts record that.
+- [x] T12 Independent fresh-session review of the committed candidate (SC5).
+  verify: `Reviews/2026-12-08-1.8.0-review-R1-code.md` and `Reviews/2026-12-08-1.8.0-review-R2-release.md` pass on cf99cb1 (0 P0, 0 P1 each); `Reviews/2026-12-08-1.8.0-review-R3-fixes.md` passes the review-fix commit f660caa (0 P0, 0 P1). The gatekeeper skill package is absent from this checkout, so these are not router-issued receipts.
