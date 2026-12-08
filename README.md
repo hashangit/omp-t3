@@ -217,8 +217,22 @@ npm test
 
 ## Changelog
 
-**Availability note:** `1.5.2` is published to npm (earlier `1.5.0` and
-`1.4.0-x` iterations remain available as historical versions).
+**Availability note:** `1.8.0` is the current release (GitHub release `v1.8.0`).
+Earlier versions remain on npm as historical versions.
+
+### 1.8.0
+
+- **Track upstream Pi release 1.8.0.** Base version 1.8.0, the release T3 Code 0.1.15 compares `--version` against. Verified against omp 19.4.9 and T3 Code 0.1.15.
+- **T3 Code text generation works again.** `--no-tools` launches (thread titles, branch names) add no policy extension, tool list, or prompt appendix; 1.5.2 exited with code 2 on omp 19.2.0+ (issue #9).
+- **`--check` starts T3 Code's launch shapes and checks the RPC contract**, and names the remedy when the sessions link cannot be made.
+- **omp shuts down with its T3 Code session** (stdin EOF is propagated).
+- **A skipped `/compact` completes the card** instead of failing the turn.
+- **`ask` is not in the default tool list**: omp's HTML form cannot be shown by T3 Code 0.1.15.
+- **Node:** `node:sqlite` loads lazily, the deferral check reads omp's newest ledger row, `engines.node` is `>=20`.
+- **Cleanup and reliability:** an inherited `PI_CODING_AGENT_DIR` is honored, `OMPT3_ISSUES=0` stops issue filing, the doctor no longer blocks the frame thread, one module holds the helpers that were copied across modules, and comments state rules instead of history.
+- **A helper flag combined with other arguments is refused** instead of becoming a proxy launch.
+
+Full notes: [RELEASE_NOTES-v1.8.0.md](RELEASE_NOTES-v1.8.0.md).
 
 ### 1.5.2
 
