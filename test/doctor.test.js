@@ -36,7 +36,8 @@ test('noteSettled skips the state write when the recorded versions are unchanged
     let stateWrites = 0;
     const original = fs.writeFileSync;
     fs.writeFileSync = (p, data, opts) => {
-      if (String(p) === statePath()) stateWrites += 1;
+      // The atomic write goes to a temp file next to the state file first.
+      if (String(p).startsWith(statePath())) stateWrites += 1;
       return original(p, data, opts);
     };
     try {

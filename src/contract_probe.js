@@ -272,8 +272,8 @@ async function probeContract(options) {
     if (spawnError) fail(5, spawnError.message);
     else if (exitInfo) applyExit(5, exitInfo);
     else {
+      const bound = Math.min(timeoutMs, deadline - Date.now());
       const outcome = await new Promise((resolve) => {
-        const bound = Math.min(timeoutMs, deadline - Date.now());
         if (!child || bound <= 0) {
           resolve(null);
           return;
@@ -288,7 +288,7 @@ async function probeContract(options) {
         }, bound);
         child.once('close', onClose);
       });
-      if (!outcome) fail(5, `timed out after ${timeoutMs} ms`);
+      if (!outcome) fail(5, `timed out after ${Math.max(bound, 0)} ms`);
       else applyExit(5, outcome);
     }
   } catch (unexpected) {

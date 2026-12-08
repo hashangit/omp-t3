@@ -54,12 +54,14 @@ function atomicWriteFileSync(file, data) {
 }
 
 /**
- * omp's agent directory: an inherited PI_CODING_AGENT_DIR, else ~/.omp/agent.
- * Every place that names that directory goes through here, so a directory
- * set by the launcher's environment is used consistently.
+ * omp's agent directory: an inherited PI_CODING_AGENT_DIR, else ~/.omp/agent,
+ * always absolute. Every place that names that directory goes through here,
+ * so a directory set by the launcher's environment is used consistently.
+ * Resolving a relative value keeps the session symlink, which is read from
+ * another directory, pointing at the place omp uses.
  */
 function ompAgentDir() {
-  return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.omp', 'agent');
+  return path.resolve(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.omp', 'agent'));
 }
 
 module.exports = { frameHas, requestIdOf, stripProviderPrefix, atomicWriteFileSync, ompAgentDir };

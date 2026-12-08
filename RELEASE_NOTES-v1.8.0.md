@@ -131,9 +131,10 @@ made, the WARN says how to point T3 Code at the omp sessions instead: set
 - `--no-tools=true --tools read,task` is refused the same way.
 - `./bin/omp-t3 --check --mode rpc` exits 1 with `[omp-t3] Launch refused:
   --check cannot be combined with other arguments`.
-- With `PI_CODING_AGENT_DIR` set to an empty directory, the same `--no-tools`
-  launch reaches `ready` and omp creates its `agent.db` and `models.db`
-  there.
+- With `PI_CODING_AGENT_DIR` set to an empty directory and
+  `--model zai/glm-5.3-flash` on the command line, the `--no-tools` launch
+  reaches `ready` and omp creates its `agent.db` and `models.db` there.
+  Without a selected model omp exits before `ready` on a fresh directory.
 - No omp process is left running after these probes.
 - `bin/omp-t3 --version` prints `1.5.2` and
   `omp-t3 1.5.2 (Pi-compatible shim)` at the content seal on Node 26.14.0,
@@ -141,10 +142,11 @@ made, the WARN says how to point T3 Code at the omp sessions instead: set
   commit.
 - `npm view omp-t3@1.8.0 version` returns E404: the version is untaken.
 - Independent fresh-session reviews: R1 (code, red team, security), R2
-  (work-order truth, release readiness, documentation) and R3 (the review-fix
-  commit) each report PASS with 0 P0 and 0 P1; receipts in `Reviews/`. R4
-  and R5 cover the cleanup and diagnostics change set. The gatekeeper skill
-  package is not in this checkout, so these are not router-issued receipts.
+  (work-order truth, release readiness, documentation), R3 (the review-fix
+  commit), R4 (code of the cleanup and diagnostics) and R5 (release
+  readiness of the full candidate) each report PASS with 0 P0 and 0 P1;
+  receipts in `Reviews/`. The gatekeeper skill package is not in this
+  checkout, so these are not router-issued receipts.
 
 ## Known residuals
 

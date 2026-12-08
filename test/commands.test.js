@@ -90,16 +90,21 @@ test('resolveSkillPath falls back to the user home root', () => {
   const os = require('node:os');
   const fs = require('node:fs');
   const path = require('node:path');
-  const realHome = os.homedir();
-  const homeSkills = path.join(realHome, '.agents', 'skills', `ompt3-home-skill-${process.pid}`);
+  // A throwaway HOME keeps the fixture out of the real user directory.
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-home-'));
+  const homeSkills = path.join(fakeHome, '.agents', 'skills', 'ompt3-home-skill');
   const homeFile = path.join(homeSkills, 'SKILL.md');
-  fs.mkdirSync(homeSkills, { recursive: true });
-  fs.writeFileSync(homeFile, '---\nname: probe\n---\n');
+  const previousHome = process.env.HOME;
+  process.env.HOME = fakeHome;
   try {
-    const resolved = resolveSkillPath('skill:ompt3-home-skill-' + process.pid, '/nonexistent-cwd');
+    fs.mkdirSync(homeSkills, { recursive: true });
+    fs.writeFileSync(homeFile, '---\nname: probe\n---\n');
+    const resolved = resolveSkillPath('skill:ompt3-home-skill', '/nonexistent-cwd');
     assert.deepEqual(resolved, { path: homeFile, scope: 'user' });
   } finally {
-    fs.rmSync(homeSkills, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 

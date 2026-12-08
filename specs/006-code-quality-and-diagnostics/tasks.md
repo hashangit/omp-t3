@@ -5,7 +5,7 @@ Base: `7df17ef` (1.8.0 candidate after reviews R1 to R3).
 - [x] T1 `src/frames.js` provides `frameHas`, `requestIdOf`, `stripProviderPrefix`, `atomicWriteFileSync` and `ompAgentDir`; the earlier copies call them (FR1).
   verify: `node --test test/frames.test.js`; `grep` finds no second copy of the prefix-strip loop or the id regex outside `src/frames.js`.
 - [x] T2 An inherited `PI_CODING_AGENT_DIR` reaches the omp child, the session symlink and the ledger lookup (FR2).
-  verify: `node --test test/launcher.test.js` covers a preset and an unset variable; with the variable set to an empty directory, `./bin/omp-t3 --mode rpc --no-session --no-extensions --no-tools` reaches `ready` and omp creates `agent.db` there.
+  verify: `node --test test/launcher.test.js` covers a preset and an unset variable; with the variable set to an empty directory and `--model zai/glm-5.3-flash` given, `./bin/omp-t3 --mode rpc --no-session --no-extensions --no-tools --model zai/glm-5.3-flash` reaches `ready` and omp creates `agent.db` there.
 - [x] T3 `--check` states the remedy for a real `~/.pi/agent/sessions` directory (FR3).
   verify: `./bin/omp-t3 --check` on this machine prints the WARN with the `PI_CODING_AGENT_DIR` remedy.
 - [x] T4 `--check` runs the RPC contract probes and prints one line per promise (FR4).
@@ -23,7 +23,7 @@ Base: `7df17ef` (1.8.0 candidate after reviews R1 to R3).
 - [x] T10 The subagent bridge skips frames it cannot handle, with no change for handled frames (FR11).
   verify: `node --test test/subagent.test.js test/e2e.test.js`, including one sample per consumed frame type.
 - [x] T11 Comments in `src/` and `bin/` carry no spec numbers, round numbers or version anecdotes (FR12).
-  verify: `grep -nE "feature 00|FR[0-9]+|US[0-9]+|P[0-9]-[0-9]|verified (live )?(against|on) omp" src bin` returns nothing.
+  verify: `grep -rnE "feature 00|FR[0-9]+|US[0-9]+|P[0-9]-[0-9]|verified (live )?(against|on) omp" src bin` returns nothing.
 - [x] T12 Dead code removed (FR13).
   verify: `grep` finds no `parsed.tool ===`, `parsed.name ===`, or `isTerminalStatus`; `node --test test/cli.test.js` no longer contains the overlay-path tautology.
 - [x] T13 A helper flag combined with other arguments is refused (FR14).

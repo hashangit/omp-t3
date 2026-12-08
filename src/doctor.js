@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { exec, execFile } = require('node:child_process');
 const { notifyFrame } = require('./notices.js');
+const { atomicWriteFileSync } = require('./frames.js');
 
 const ISSUE_REPO = 'hashangit/omp-t3';
 const ISSUE_RATE_LIMIT_MS = 24 * 60 * 60 * 1000;
@@ -31,7 +32,9 @@ function loadState() {
 function saveState(state) {
   try {
     fs.mkdirSync(path.dirname(statePath()), { recursive: true });
-    fs.writeFileSync(statePath(), JSON.stringify(state, null, 2));
+    // Atomic: several shims share this file, and a torn write would cost the
+    // last-good record or an issue rate-limit entry.
+    atomicWriteFileSync(statePath(), JSON.stringify(state, null, 2));
   } catch {
     // State is best-effort; never block frame flow on it
   }

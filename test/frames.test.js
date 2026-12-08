@@ -72,6 +72,8 @@ test('ompAgentDir honors PI_CODING_AGENT_DIR and defaults to ~/.omp/agent', () =
   try {
     process.env.PI_CODING_AGENT_DIR = path.join(os.tmpdir(), 'ompt3-custom-agent');
     assert.equal(ompAgentDir(), path.join(os.tmpdir(), 'ompt3-custom-agent'));
+    process.env.PI_CODING_AGENT_DIR = 'ompt3-relative-agent';
+    assert.equal(ompAgentDir(), path.resolve('ompt3-relative-agent'), 'a relative value is resolved, not passed through');
     delete process.env.PI_CODING_AGENT_DIR;
     assert.equal(ompAgentDir(), path.join(os.homedir(), '.omp', 'agent'));
   } finally {
