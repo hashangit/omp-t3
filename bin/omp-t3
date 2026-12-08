@@ -50,7 +50,8 @@ T3 Code Setup:
 Commands & Flags:
   update [--self]    Self-update: reports the detected install channel and the
                      exact update command; add --yes to actually run it
-  --check            Verify omp installation, model discovery, T3's launch shapes, and symlinks
+  --check            Verify omp, model discovery, T3's launch shapes, the RPC
+                     contract, and symlinks
   --setup-symlink    Create ~/.pi/agent/sessions symlink for T3 Usage Dashboard
   --version, -v      Show version information
   --help, -h         Show this help message
@@ -69,6 +70,10 @@ Environment:
                                     *opus*, glm-5.3, glm-5.3:*.
   Empty values clear each list. Set BOTH lists empty to disable the model
   policy. Otherwise target.model is required and native task is blocked.
+  OMPT3_ISSUES=0           Keep the drift banner and the in-thread notice but
+                           stop filing GitHub issues.
+  PI_CODING_AGENT_DIR      omp's agent directory. Defaults to ~/.omp/agent; the
+                           session link and the --check ledger follow it.
 
 Explicit --tools lists override tool-list injection. Model restrictions remain active.
 A --no-tools session gets no policy extension, tool list, or prompt appendix. --no-tools

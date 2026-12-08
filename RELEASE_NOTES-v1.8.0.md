@@ -76,17 +76,49 @@ error. On omp releases without these frames the behavior is unchanged.
 - omp's manual-compaction frames are consumed only when their parsed `type` says so, like catalog pushes.
 - `--check` reports an unreadable deferral ledger row as unreadable, instead of claiming omp loads the extension eagerly.
 
+## `--check` checks the RPC contract and names the sessions-directory remedy
+
+The diagnostic drives the launcher the way T3 Code does and requires each
+promise the bridge makes: a `ready` frame, an accepted subagent subscription,
+a non-empty `get_commands` answer in Pi's shape, a `get_state` answer with the
+settle-probe fields, a model catalog under 1 MiB, and a clean exit on stdin
+EOF. When `~/.pi/agent/sessions` is a real directory and the link cannot be
+made, the WARN says how to point T3 Code at the omp sessions instead: set
+`PI_CODING_AGENT_DIR` in the Pi provider's environment settings.
+
+## Cleanup and reliability
+
+- An inherited `PI_CODING_AGENT_DIR` reaches the omp child, the session link
+  and the ledger lookup. The default stays `~/.omp/agent`.
+- `OMPT3_ISSUES=0` keeps the drift banner and the in-thread notice but stops
+  filing GitHub issues.
+- The doctor no longer runs `omp --version` on the frame thread, does not
+  retry a failed probe, and writes its state file only when the recorded
+  versions change.
+- A stale buffered compaction start cannot pair with a later turn's end frame.
+- `get_available_models` echoes a numeric request id as a number.
+- The subagent bridge no longer parses frames it cannot handle.
+- One module, `src/frames.js`, holds the helpers that were copied across
+  modules. Dead aliases, a stale docblock and two meaningless tests are gone,
+  and comments state rules instead of history.
+- A helper flag combined with other arguments is refused instead of becoming
+  a proxy launch.
+- The policy smoke harness is `npm run smoke:policy` and no longer sits in
+  `test/`, where `node --test` discovery ran it.
+
 ## Verification
 
-- `npm test`: 224 of 224 pass on Node 26.14.0 and on Node 22.15.0; on Node
-  20.20.2, 219 pass, 5 skip, 0 fail (the five ledger fixtures need
+- `npm test`: 248 of 248 pass on Node 26.14.0 and on Node 22.15.0; on Node
+  20.20.2, 243 pass, 5 skip, 0 fail (the five ledger fixtures need
   `node:sqlite`).
-- `./bin/omp-t3 --check` on omp 19.4.9: exit 0. `[PASS] Extension deferral:
-  deferred startup active`, and both
-  `[PASS] Launch shape "--mode rpc --no-session --offline --no-extensions --no-tools"`
-  and `[PASS] Launch shape "--mode rpc --no-session"`. One WARN: the session
+- `./bin/omp-t3 --check` on omp 19.4.9: exit 0 in 2 seconds. `[PASS] Extension
+  deferral: deferred startup active`, both launch shapes
+  (`--mode rpc --no-session --offline --no-extensions --no-tools` and
+  `--mode rpc --no-session`), and six `[PASS] Contract` lines: ready frame,
+  subagent subscription, 82 commands, `get_state` settle-probe fields, 578
+  models at 276.8 KB, and exit code 0 on stdin EOF. One WARN: the session
   symlink, because `~/.pi/agent/sessions` is a real directory on the test
-  machine.
+  machine; it carries the `PI_CODING_AGENT_DIR` remedy.
 - `./bin/omp-t3 --mode rpc --no-session --offline --no-extensions --no-tools`
   with stdin at EOF prints `ready` and exits 0. On 1.5.2 the same command
   exits 2.
@@ -96,24 +128,30 @@ error. On omp releases without these frames the behavior is unchanged.
   exits 1 with `[omp-t3] Launch refused: --no-tools cannot enforce the
   subagent model policy`. With `OMPT3_SUBAGENT_ALLOWED_MODELS=''` and
   `OMPT3_SUBAGENT_DISALLOWED_MODELS=''` the same command reaches `ready`.
+- `--no-tools=true --tools read,task` is refused the same way.
+- `./bin/omp-t3 --check --mode rpc` exits 1 with `[omp-t3] Launch refused:
+  --check cannot be combined with other arguments`.
+- With `PI_CODING_AGENT_DIR` set to an empty directory, the same `--no-tools`
+  launch reaches `ready` and omp creates its `agent.db` and `models.db`
+  there.
 - No omp process is left running after these probes.
 - `bin/omp-t3 --version` prints `1.5.2` and
   `omp-t3 1.5.2 (Pi-compatible shim)` at the content seal on Node 26.14.0,
   22.15.0 and 20.20.2, with empty stderr. The 1.8.0 bump lands in the release
   commit.
 - `npm view omp-t3@1.8.0 version` returns E404: the version is untaken.
-- Independent fresh-session reviews of the candidate: R1 (code, red team,
-  security) and R2 (work-order truth, release readiness, documentation) each
-  report PASS with 0 P0 and 0 P1; receipts in `Reviews/`. The gatekeeper skill
+- Independent fresh-session reviews: R1 (code, red team, security), R2
+  (work-order truth, release readiness, documentation) and R3 (the review-fix
+  commit) each report PASS with 0 P0 and 0 P1; receipts in `Reviews/`. R4
+  and R5 cover the cleanup and diagnostics change set. The gatekeeper skill
   package is not in this checkout, so these are not router-issued receipts.
 
 ## Known residuals
 
 - The "timed out" branch of the `--check` launch-shape step is implemented
   but has no test; a fake omp that hangs would make the test take 40 seconds.
-- T3 Code 0.1.15 reads the sessions directory from `PI_CODING_AGENT_SESSION_DIR`
-  or `PI_CODING_AGENT_DIR`. The symlink stays the documented route in this
-  release.
+- The `PI_CODING_AGENT_DIR` route to T3 Code's usage view is verified in T3
+  Code's bundled code, not in its UI.
 - `Formula/omp-t3.rb` still targets the 1.5.2 tarball, and npm's `latest`
   dist-tag points at 1.5.0 while 1.5.2 is tagged `beta`. Both are owner steps
   after publishing.
@@ -128,9 +166,11 @@ commit, as in earlier releases. Entry for the README changelog:
 
 - **Track upstream Pi release 1.8.0.** Base version 1.8.0, the release T3 Code 0.1.15 compares `--version` against. Verified against omp 19.4.9 and T3 Code 0.1.15.
 - **T3 Code text generation works again.** `--no-tools` launches (thread titles, branch names) add no policy extension, tool list, or prompt appendix; 1.5.2 exited with code 2 on omp 19.2.0+ (issue #9).
-- **`--check` starts T3 Code's launch shapes** and fails when one does not reach `ready`.
+- **`--check` starts T3 Code's launch shapes and checks the RPC contract**, and names the remedy when the sessions link cannot be made.
 - **omp shuts down with its T3 Code session** (stdin EOF is propagated).
 - **A skipped `/compact` completes the card** instead of failing the turn.
 - **`ask` is not in the default tool list**: omp's HTML form cannot be shown by T3 Code 0.1.15.
 - **Node:** `node:sqlite` loads lazily, the deferral check reads omp's newest ledger row, `engines.node` is `>=20`.
+- **Cleanup and reliability:** an inherited `PI_CODING_AGENT_DIR` is honored, `OMPT3_ISSUES=0` stops issue filing, the doctor no longer blocks the frame thread, one module holds the helpers that were copied across modules, and comments state rules instead of history.
+- **A helper flag combined with other arguments is refused** instead of becoming a proxy launch.
 ```

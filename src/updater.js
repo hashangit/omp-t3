@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Self-update subcommand (feature 002 US8 / FR2).
+ * Self-update subcommand.
  *
  * T3 Code's provider-maintenance runner invokes `omp-t3 update --self`
- * routinely and only WARNs on failure. Historically the bridge printed an
- * unknown-option error, which surfaced as a spurious maintenance warning on
- * every launch. The default contract is therefore:
+ * routinely and only WARNs on failure, and an unknown-option error from
+ * that call surfaces as a spurious maintenance warning. The contract is
+ * therefore:
  *
  * - `update [--self]` is a successful, clearly explained no-op: it reports the
  *   detected install channel, the real install path, and the exact manual
