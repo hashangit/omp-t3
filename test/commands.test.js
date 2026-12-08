@@ -188,6 +188,17 @@ test('cold cache answers empty after the refresh timeout', async () => {
   assert.deepStrictEqual(parsed.data.commands, []);
 });
 
+test('dispose() cancels a pending refresh so done never fires', async () => {
+  const bridge = new CommandBridge({ refreshTimeoutMs: 20 });
+  let answer = null;
+  bridge.answerGetCommands('stopped', () => {}, (line) => { answer = line; });
+  assert.strictEqual(answer, null);
+  bridge.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.strictEqual(answer, null, 'the timeout must not deliver after dispose()');
+  assert.strictEqual(bridge.pendingRefresh, null);
+});
+
 test('command_output is re-emitted as a fenced markdown block with ANSI stripped', () => {
   const bridge = new CommandBridge();
   const raw = JSON.stringify({

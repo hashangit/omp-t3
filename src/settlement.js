@@ -1,5 +1,7 @@
 'use strict';
 
+const { frameHas } = require('./frames.js');
+
 /**
  * Tracks turn lifecycle state and harmonizes settlement between OMP and T3 Code.
  */
@@ -42,7 +44,7 @@ class SettlementTracker {
     // True between an upstream abort command and the settle synthesized for
     // it, so the synthesized settle reports aborted:true.
     this.sawAbort = false;
-    // Hold-open observers (feature 002 FR4). Invoked whenever a frame proves
+    // Hold-open observers. Invoked whenever a frame proves
     // settlement is withheld because async work is pending. The proxy wires
     // these to the notice channel; both are optional so standalone tracker
     // use (tests) stays silent.
@@ -80,10 +82,7 @@ class SettlementTracker {
    *   the proxy must write to T3 Code (compaction_start for manual compacts).
    */
   handleUpstreamFrame(line) {
-    if (
-      line.includes('"type":"compact"') ||
-      line.includes('"type": "compact"')
-    ) {
+    if (frameHas(line, 'type', 'compact')) {
       // T3 renders compaction UI solely from compaction_start/compaction_end
       // events and ignores a success:true compact response, so synthesize the
       // start card now; handleDownstreamFrame synthesizes the end card when
@@ -108,6 +107,9 @@ class SettlementTracker {
     } else if (/"type":\s*"abort(_and_prompt)?"/.test(line)) {
       this.lastPromptStatus = 'aborted';
       this.sawAbort = true;
+      // The abort can strand a buffered auto_compaction_start (its end frame
+      // never arrives): drop it so it cannot pair with a later turn's end.
+      this.bufferedCompactionStart = null;
       // Subagent stop translation must land while T3's turn is still
       // active: the hook writes terminal subagent updates to T3 and
       // cancel_subagent requests to omp before the settle below.
@@ -146,14 +148,8 @@ class SettlementTracker {
    */
   handleManualCompactResponse(line) {
     if (!this.pendingManualCompact) return { handled: false };
-    if (
-      !line.includes('"type":"response"') &&
-      !line.includes('"type": "response"')
-    ) return { handled: false };
-    if (
-      !line.includes('"command":"compact"') &&
-      !line.includes('"command": "compact"')
-    ) return { handled: false };
+    if (!frameHas(line, 'type', 'response')) return { handled: false };
+    if (!frameHas(line, 'command', 'compact')) return { handled: false };
 
     this.pendingManualCompact = false;
     // Snapshot and clear the remembered manual_compaction_end outcome: it
@@ -284,6 +280,10 @@ class SettlementTracker {
         this.sawCycleThisTurn = true;
         this.settledThisCycle = false;
         this.sawAbort = false;
+        // A new cycle means the previous turn ended without compaction
+        // completing: a still-buffered auto_compaction_start has lost its
+        // end frame, so drop it instead of pairing it with the next end.
+        this.bufferedCompactionStart = null;
         return { handled: false };
       }
       if (parsed && parsed.type === 'agent_end' && this.cycleActive) {
@@ -321,7 +321,7 @@ class SettlementTracker {
     // no session_settled ever follow, and T3's own command-only settle probe
     // is suppressed once the turn has rendered output. Synthesize the
     // terminal agent_settled here; forward the original response untouched.
-    if (line.includes('"agentInvoked":false') || line.includes('"agentInvoked": false')) {
+    if (frameHas(line, 'agentInvoked', false)) {
       try {
         const parsed = JSON.parse(line);
         if (
@@ -345,7 +345,7 @@ class SettlementTracker {
     }
 
     // Check for prompt_result
-    if (line.includes('"type":"prompt_result"') || line.includes('"type": "prompt_result"')) {
+    if (frameHas(line, 'type', 'prompt_result')) {
       let status = null;
       let agentInvoked = false;
       let parsedSessionSettled;
@@ -381,8 +381,8 @@ class SettlementTracker {
           emit: JSON.stringify({ type: 'agent_settled', aborted: status === 'aborted' }) + '\n'
         };
       }
-      // sessionSettled:false proves settlement is withheld for pending work
-      // (feature 002 FR4): the run stays open by design, so say so in-thread.
+      // sessionSettled:false proves settlement is withheld for pending work:
+      // the run stays open by design, so say so in-thread.
       if (agentInvoked && parsedSessionSettled === false) {
         this.tickHoldOpen();
       }
@@ -391,7 +391,7 @@ class SettlementTracker {
     }
 
     // Check for session_settled -> translate to agent_settled
-    if (line.includes('"type":"session_settled"') || line.includes('"type": "session_settled"')) {
+    if (frameHas(line, 'type', 'session_settled')) {
       const isAborted = this.lastPromptStatus === 'aborted';
       const synthesized = JSON.stringify({
         type: 'agent_settled',
@@ -412,7 +412,7 @@ class SettlementTracker {
     // output, so the alias must carry both: while work is pending the probe
     // keeps the T3 run open, and the drain -> wake -> session_settled
     // sequence finalizes it with the results inside the same run.
-    if (line.includes('"command":"get_state"') || line.includes('"command": "get_state"')) {
+    if (frameHas(line, 'command', 'get_state')) {
       try {
         const parsed = JSON.parse(line);
         if (
@@ -445,11 +445,11 @@ class SettlementTracker {
     // compaction_end without `result` as "Context compaction failed", so
     // skipped pairs MUST never surface. Buffer each start and drop the pair
     // when the end reports skipped:true; forward real pairs together.
-    if (line.includes('"type":"auto_compaction_start"') || line.includes('"type": "auto_compaction_start"')) {
+    if (frameHas(line, 'type', 'auto_compaction_start')) {
       this.bufferedCompactionStart = line;
       return { handled: true, suppress: true };
     }
-    if (line.includes('"type":"auto_compaction_end"') || line.includes('"type": "auto_compaction_end"')) {
+    if (frameHas(line, 'type', 'auto_compaction_end')) {
       const startLine = this.bufferedCompactionStart;
       this.bufferedCompactionStart = null;
       if (this.isSkippedCompaction(line)) {
@@ -463,7 +463,7 @@ class SettlementTracker {
     }
 
     // Suppress OMP-specific internal advisor_cost_changed
-    if (line.includes('"type":"advisor_cost_changed"') || line.includes('"type": "advisor_cost_changed"')) {
+    if (frameHas(line, 'type', 'advisor_cost_changed')) {
       return { handled: true, suppress: true };
     }
 
@@ -479,7 +479,7 @@ class SettlementTracker {
    * @returns {boolean}
    */
   isSkippedCompaction(line) {
-    if (line.includes('"skipped":true') || line.includes('"skipped": true')) {
+    if (frameHas(line, 'skipped', true)) {
       return true;
     }
     try {

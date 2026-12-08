@@ -99,11 +99,11 @@ class CommandBridge {
   constructor(options = {}) {
     this.commands = null; // last raw OMP catalog (array of command entries)
     this.pendingRefresh = null; // { reqId, timer, deliver }
-    // Feature 002 US6 / FR8: omp pushes its catalog right after ready on a
-    // cold start, but on slow machines the binary's own startup (npm CLIs,
-    // extension copies) can exceed a 2.5s bound. T3 renders an empty `/` menu
-    // and never re-polls within the turn, so the wait bound trades a 2.5s
-    // worst case for correctness. The push usually resolves this in <1s.
+    // omp pushes its catalog right after ready on a cold start, but on slow
+    // machines the binary's own startup (npm CLIs, extension copies) can
+    // outwait any short bound, and T3 renders an empty `/` menu without ever
+    // re-polling within the turn. The timeout therefore trades a worst-case
+    // wait for a correct menu; the push usually resolves it well before it.
     this.refreshTimeoutMs = options.refreshTimeoutMs ?? 10_000;
     this.seq = 0;
     this.cwd = options.cwd || process.cwd();
@@ -230,6 +230,15 @@ class CommandBridge {
       }, this.refreshTimeoutMs)
     };
     sendToOmp(JSON.stringify({ id: refreshId, type: 'get_available_commands' }) + '\n');
+  }
+
+  /**
+   * Drops a pending catalog refresh. The pipeline calls this when it stops,
+   * so a refresh that never gets an answer cannot fire its timeout callback
+   * after teardown.
+   */
+  dispose() {
+    this._clearRefresh();
   }
 
   _clearRefresh() {

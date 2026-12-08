@@ -241,6 +241,9 @@ function createProxyPipeline(options) {
   }
 
   function stop() {
+    // Cancel a pending command-catalog refresh first: its timer must not
+    // fire into closed interfaces.
+    commandBridge.dispose();
     if (rlClient) rlClient.close();
     if (rlChild) rlChild.close();
     doctor.stop();

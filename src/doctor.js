@@ -50,11 +50,19 @@ class ContractDoctor {
     this.ompVersion = options.ompVersion || null;
     this.shimVersion = options.shimVersion || null;
     this.watchdogMs = options.watchdogMs || SETTLE_WATCHDOG_MS;
-    this.issuesEnabled = options.issuesEnabled !== false;
+    // OMPT3_ISSUES=0 disables GitHub issue filing exactly like
+    // issuesEnabled:false — sandboxes and CI must never open network
+    // connections or touch the tracker. The stderr banner and the in-thread
+    // notice are unaffected.
+    this.issuesEnabled = options.issuesEnabled !== false && process.env.OMPT3_ISSUES !== '0';
     this.state = loadState();
     this.settleTimer = null;
     this.pendingSettle = null;
-    // Feature 002 FR5: in-thread notice hook. When set, a drift report
+    // Test seam for the asynchronous version probe (see init), like spawn in
+    // src/updater.js.
+    this._execFile = options.execFile || execFile;
+    this._probedOmp = false;
+    // In-thread notice hook. When set, a drift report
     // additionally writes an extension_ui_request notify frame to the
     // consumer. Only set by the proxy, and only honored for reports that
     // happen while a turn is active (the watchdog) — discovery failures run
@@ -67,29 +75,52 @@ class ContractDoctor {
     this.ompPath = ompPath;
     this.ompVersion = ompVersion || this.ompVersion;
     this.shimVersion = shimVersion || this.shimVersion;
+    this._probeOmpVersion();
   }
 
-  currentOmpVersion() {
-    if (this.ompVersion) return this.ompVersion;
-    if (!this.ompPath) return null;
-    try {
-      const { execFileSync } = require('node:child_process');
-      const raw = execFileSync(this.ompPath, ['--version'], { encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'pipe', 'ignore'] });
-      const m = /\bv?(\d+\.\d+\.\d+)\b/.exec(raw);
+  /**
+   * Resolves omp's version with one asynchronous subprocess per process, so
+   * the frame thread never waits on it. A failed probe is final: the doctor
+   * then runs version-less (drift signatures fall back to "unknown"), because
+   * a binary whose `--version` hangs or dies yields no usable answer to
+   * retry against.
+   */
+  _probeOmpVersion() {
+    if (this.ompVersion || !this.ompPath || this._probedOmp) return;
+    this._probedOmp = true;
+    this._execFile(this.ompPath, ['--version'], { timeout: 4000 }, (err, stdout) => {
+      if (err) {
+        this.ompVersion = null;
+        return;
+      }
+      const m = /\bv?(\d+\.\d+\.\d+)\b/.exec(String(stdout));
       this.ompVersion = m ? m[1] : null;
-    } catch {
-      this.ompVersion = null;
-    }
+    });
+  }
+
+  /**
+   * The cached omp version, or null while unknown. Never runs a subprocess:
+   * version lookups must not stall the frame path they diagnose.
+   * @returns {string | null}
+   */
+  currentOmpVersion() {
     return this.ompVersion;
   }
 
   /**
    * Records the running versions as the last known good configuration.
-   * Called whenever a turn settles cleanly.
+   * Called whenever a turn settles cleanly. The state file is rewritten only
+   * when the recorded versions change — every settled turn would otherwise
+   * rewrite the same fact for the lifetime of the session.
    */
   noteSettled() {
     const ompVersion = this.currentOmpVersion();
     if (!ompVersion) return;
+    if (
+      this.state.lastGood &&
+      this.state.lastGood.ompVersion === ompVersion &&
+      this.state.lastGood.shimVersion === (this.shimVersion || null)
+    ) return;
     this.state.lastGood = {
       ompVersion,
       shimVersion: this.shimVersion || null,
@@ -101,10 +132,9 @@ class ContractDoctor {
   /**
    * Observes a downstream frame. Arms the settle watchdog when OMP announces
    * the session is already done (prompt_result.sessionSettled === true) and
-   * confirms it when session_settled arrives. Returns a synthesized
-   * agent_settled line if the watchdog fired (contract drift).
+   * confirms it when session_settled arrives; when the watchdog fires it
+   * synthesizes the missing settle itself through onSynth.
    * @param {string} line Raw downstream JSON line
-   * @returns {{ settle?: string }}
    */
   observeDownstream(line) {
     if (line.includes('"prompt_result"')) {
@@ -123,7 +153,6 @@ class ContractDoctor {
       this.settleTimer = null;
       this.pendingSettle = null;
     }
-    return {};
   }
 
   onSettleWatchdog() {
@@ -139,7 +168,6 @@ class ContractDoctor {
     }, { notify: true });
     const settleLine = JSON.stringify({ type: 'agent_settled', aborted: status === 'aborted' }) + '\n';
     if (typeof this.onSynth === 'function') this.onSynth(settleLine);
-    return settleLine;
   }
 
   /**
@@ -163,7 +191,7 @@ class ContractDoctor {
    * issue at most once per signature per day.
    * @param {{ signature: string, side: string, title: string, detail: string, sample: object }} drift
    * @param {{ notify?: boolean }} [options] `notify: true` additionally
-   *   renders the drift in-thread (feature 002 FR5) through the `onNotice`
+   *   renders the drift in-thread through the `onNotice`
    *   hook, only when the same 24h rate-limit ledger admits it. Discovery
    *   failures must NOT pass it: they occur before any turn exists, where
    *   the consumer renders nothing. Callers that need deterministic ordering
@@ -196,7 +224,7 @@ class ContractDoctor {
     if (now - lastFiled < ISSUE_RATE_LIMIT_MS) return;
     this.state.issuesFiled[drift.signature] = now;
     saveState(this.state);
-    // In-thread notice (FR5): shares the issue ledger's rate limit, and is
+    // In-thread notice: shares the issue ledger's rate limit, and is
     // written synchronously so it can precede frames emitted by the caller.
     if (options.notify && typeof this.onNotice === 'function') {
       noticeSeq += 1;

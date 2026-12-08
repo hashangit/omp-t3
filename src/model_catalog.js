@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
+const { frameHas, requestIdOf, stripProviderPrefix } = require('./frames.js');
 
 function modelsPersistPath() {
   const cacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
@@ -76,14 +77,10 @@ class ModelCatalogManager {
 
     return list.map((item) => {
       const provider = item.provider || 'omp';
-      let id = item.id || item.selector || '';
 
       // If id starts with provider prefix (e.g. "openrouter/deepseek/deepseek-v4.1-flash" with provider "openrouter"),
       // strip it so T3 Code doesn't double-prefix it when building `${provider}/${id}`.
-      const prefix = `${provider}/`;
-      while (id.startsWith(prefix) && id.length > prefix.length) {
-        id = id.slice(prefix.length);
-      }
+      const id = stripProviderPrefix(item.id || item.selector || '', provider);
 
       const name = item.name || id || item.id;
 
@@ -228,7 +225,9 @@ class ModelCatalogManager {
   createModelResponse(reqId, ompPath = 'omp') {
     const models = this.cachedModels || this.getModels(ompPath);
     const payload = {
-      id: String(reqId),
+      // Echo the caller's request id with its original JSON type — T3
+      // correlates answers to requests by strict value.
+      id: reqId,
       type: 'response',
       command: 'get_available_models',
       success: true,
@@ -248,22 +247,11 @@ class ModelCatalogManager {
    * @returns {{ intercepted: boolean, response?: string }}
    */
   handleUpstreamFrame(line, ompPath = 'omp') {
-    if (line.includes('"type":"get_available_models"') || line.includes('"type": "get_available_models"')) {
-      let reqId = null;
-      try {
-        const parsed = JSON.parse(line);
-        reqId = parsed.id;
-      } catch {
-        // Fallback regex match for id
-        const m = line.match(/"id"\s*:\s*("([^"]+)"|(\d+))/);
-        if (m) {
-          reqId = m[2] !== undefined ? m[2] : Number(m[3]);
-        }
-      }
-
+    if (frameHas(line, 'type', 'get_available_models')) {
+      const reqId = requestIdOf(line);
       return {
         intercepted: true,
-        response: this.createModelResponse(reqId || '1', ompPath)
+        response: this.createModelResponse(reqId !== undefined && reqId !== null ? reqId : '1', ompPath)
       };
     }
 

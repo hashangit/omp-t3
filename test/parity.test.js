@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createProxyPipeline } = require('../src/proxy.js');
+const { CommandBridge } = require('../src/commands.js');
 const { createMockStreams, collectLines } = require('./helpers.js');
 
 function linesByType(collected, type) {
@@ -147,4 +148,28 @@ test('FR6 pin: client stdin EOF ends omp stdin exactly once; frames flow until t
   pipeline.stop();
   await new Promise((r) => setImmediate(r));
   assert.equal(childEndCalls, 1, 'later close events are no-ops');
+});
+
+test('pipeline stop clears a pending command refresh so no late answer reaches T3', async () => {
+  const { stdin: clientIn, stdout: clientOut } = createMockStreams();
+  const { stdin: childIn, stdout: childOut } = createMockStreams();
+  const pipeline = createProxyPipeline({
+    clientIn,
+    clientOut,
+    childIn,
+    childOut,
+    commandBridge: new CommandBridge({ refreshTimeoutMs: 20 })
+  });
+  const client = collectLines(clientOut);
+  pipeline.start();
+
+  // Cold catalog: the answer is deferred behind an injected refresh whose
+  // response never arrives.
+  clientIn.write('{"id":9,"type":"get_commands"}\n');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(client.lines.length, 0, 'the cold answer must be deferred');
+
+  pipeline.stop();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(client.lines.length, 0, 'stop must cancel the refresh timer: no late answer');
 });

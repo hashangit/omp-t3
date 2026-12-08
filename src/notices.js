@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * In-thread notice frames (feature 002 round 2: hold-open reason FR4,
- * drift visibility FR5).
+ * In-thread notice frames: the hold-open reason and contract-drift
+ * visibility.
  *
- * Channel (verified against T3 0.1.2's bundled Pi adapter): an
- * `extension_ui_request` frame with `method: "notify"` is projected by the
- * adapter into a `system_notice` thread item — the same frame omp's own
- * extension `ctx.ui.notify` emits. Two hard consumer rules shape this module:
+ * Channel: an `extension_ui_request` frame with `method: "notify"` is
+ * projected by the consumer's Pi adapter into a `system_notice` thread item
+ * — the same frame omp's own extension `ctx.ui.notify` emits. Two hard
+ * consumer rules shape this module:
  *
  * 1. The adapter drops the notify when no provider turn is active, so notices
  *    are only meaningful mid-run. Drift notices that explain a synthesized

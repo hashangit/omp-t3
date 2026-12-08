@@ -20,21 +20,87 @@ function withTempStateHome(fn) {
   }
 }
 
-function makeFakeOmp(dir, version) {
-  const script = path.join(dir, 'fake-omp');
-  fs.writeFileSync(script, `#!/bin/sh\necho "omp/${version}"\n`);
-  fs.chmodSync(script, 0o755);
-  return script;
-}
-
 test('ContractDoctor records last known good on clean settle', () => {
-  withTempStateHome((dir) => {
-    const omp = makeFakeOmp(dir, '18.11.3');
-    const doctor = new ContractDoctor({ ompPath: omp, shimVersion: '0.1.0', issuesEnabled: false });
+  withTempStateHome(() => {
+    const doctor = new ContractDoctor({ ompPath: null, ompVersion: '18.11.3', shimVersion: '0.1.0', issuesEnabled: false });
     doctor.noteSettled();
     const state = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
     assert.equal(state.lastGood.ompVersion, '18.11.3');
     assert.equal(state.lastGood.shimVersion, '0.1.0');
+  });
+});
+
+test('noteSettled skips the state write when the recorded versions are unchanged', () => {
+  withTempStateHome(() => {
+    const doctor = new ContractDoctor({ ompPath: null, ompVersion: '18.11.3', shimVersion: '0.1.0', issuesEnabled: false });
+    let stateWrites = 0;
+    const original = fs.writeFileSync;
+    fs.writeFileSync = (p, data, opts) => {
+      if (String(p) === statePath()) stateWrites += 1;
+      return original(p, data, opts);
+    };
+    try {
+      doctor.noteSettled();
+      doctor.noteSettled();
+    } finally {
+      fs.writeFileSync = original;
+    }
+    assert.equal(stateWrites, 1, 'the second settle must not rewrite identical versions');
+    assert.equal(doctor.state.lastGood.ompVersion, '18.11.3');
+  });
+});
+
+test('a failed version probe runs exactly once across settles and is never retried', () => {
+  withTempStateHome(() => {
+    let calls = 0;
+    const doctor = new ContractDoctor({
+      issuesEnabled: false,
+      execFile: (p, args, opts, cb) => { calls += 1; cb(new Error('probe died')); }
+    });
+    doctor.init('omp', null, '0.1.0');
+    doctor.noteSettled();
+    doctor.noteSettled();
+    assert.equal(calls, 1, 'the probe must not be retried within the process');
+    assert.equal(doctor.currentOmpVersion(), null);
+    assert.equal(doctor.state.lastGood, null, 'no version: nothing is recorded');
+  });
+});
+
+test('a successful probe makes currentOmpVersion() return the parsed version', () => {
+  withTempStateHome(() => {
+    const doctor = new ContractDoctor({
+      issuesEnabled: false,
+      execFile: (p, args, opts, cb) => cb(null, 'omp 19.4.9\n')
+    });
+    doctor.init('/fake/omp', null, '0.1.0');
+    assert.equal(doctor.currentOmpVersion(), '19.4.9');
+    doctor.noteSettled();
+    assert.equal(doctor.state.lastGood.ompVersion, '19.4.9');
+  });
+});
+
+test('OMPT3_ISSUES=0 disables issue filing; the stderr banner still prints', () => {
+  withTempStateHome(() => {
+    const originalEnv = process.env.OMPT3_ISSUES;
+    process.env.OMPT3_ISSUES = '0';
+    try {
+      const doctor = new ContractDoctor({ ompPath: null, ompVersion: '18.12.0' });
+      let filed = 0;
+      doctor.fileIssue = () => { filed += 1; };
+      const writes = [];
+      const original = process.stderr.write;
+      process.stderr.write = (chunk) => { writes.push(String(chunk)); return true; };
+      try {
+        doctor.report({ signature: 'settle-missing:18.12.0', side: 'omp', title: 'T', detail: 'D', sample: {} });
+      } finally {
+        process.stderr.write = original;
+      }
+      assert.ok(writes.join('').includes('contract changed'), 'the stderr banner must still print');
+      assert.equal(filed, 0, 'the environment variable must stop the GitHub filing');
+    } finally {
+      if (originalEnv === undefined) delete process.env.OMPT3_ISSUES;
+      else process.env.OMPT3_ISSUES = originalEnv;
+    }
   });
 });
 
@@ -91,7 +157,7 @@ test('ContractDoctor reports drift with rollback guidance and rate-limits', () =
   });
 });
 
-// --- Feature 002 FR5: in-thread drift notices ---
+// --- In-thread drift notices ---
 
 test('watchdog writes the drift notice in-thread BEFORE the synthesized settle', async () => {
   await withTempStateHome(async () => {

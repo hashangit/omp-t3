@@ -168,7 +168,7 @@ test('manual compact: response without pending request is untouched', () => {
   assert.equal(res.handled, false);
 });
 
-// --- omp 19.4.9 manual_compaction_* lifecycle frames (feature 005 FR7) ---
+// --- manual_compaction_* lifecycle frames ---
 
 test('manual compaction: omp lifecycle frames are consumed and never forwarded', () => {
   const tracker = new SettlementTracker();
@@ -321,6 +321,27 @@ test('auto compaction: end without buffered start still translates (real failed 
   const end = JSON.parse(res.emit);
   assert.equal(end.type, 'compaction_end');
   assert.equal(end.errorMessage, 'provider exploded');
+});
+
+test('auto compaction: a start stranded by a new agent cycle is dropped, not paired with the next end', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleDownstreamFrame('{"type":"auto_compaction_start","reason":"overflow","action":"shake"}');
+  // The end frame never arrives; the next turn opens a fresh agent cycle.
+  tracker.handleDownstreamFrame('{"type":"agent_start"}');
+  const res = tracker.handleDownstreamFrame('{"type":"auto_compaction_end","action":"shake","result":{"summary":"Compacted.","tokensBefore":3000},"aborted":false,"willRetry":false}');
+  assert.equal(res.handled, true);
+  const types = res.emit.split('\n').filter(Boolean).map((l) => JSON.parse(l).type);
+  assert.deepEqual(types, ['compaction_end'], 'only the end frame is emitted, with no stale start in front');
+});
+
+test('auto compaction: an upstream abort also drops a stranded start', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleDownstreamFrame('{"type":"auto_compaction_start"}');
+  tracker.handleUpstreamFrame('{"type":"abort"}');
+  const res = tracker.handleDownstreamFrame('{"type":"auto_compaction_end","result":{"summary":"Compacted."},"aborted":false,"willRetry":false}');
+  assert.equal(res.handled, true);
+  const types = res.emit.split('\n').filter(Boolean).map((l) => JSON.parse(l).type);
+  assert.deepEqual(types, ['compaction_end'], 'the stale start must not pair with the next turn end');
 });
 
 test('SettlementTracker synthesizes agent_settled for local-only commands (agentInvoked:false)', () => {
@@ -499,7 +520,7 @@ test('mirror: subagent_event payload embedding agent_end must not close the pare
   assert.equal(endRes.handled, false);
 });
 
-// --- Hold-open notices (feature 002 FR4) ---
+// --- Hold-open notices ---
 
 test('hold-open: prompt_result with sessionSettled:false fires the hold observer, settle timing unchanged', () => {
   const tracker = new SettlementTracker();
@@ -555,7 +576,7 @@ test('hold-open: agentInvoked:false prompt_result never signals a hold', () => {
   assert.equal(holds.length, 0);
 });
 
-// --- Feature 002 FR10 pin ---
+// --- Compaction after a settled run must not disturb the run ---
 
 test('FR10 pin: compaction after a settled run neither re-settles, re-opens, nor kills the run', () => {
   const tracker = new SettlementTracker();

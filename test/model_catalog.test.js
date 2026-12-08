@@ -123,6 +123,22 @@ test('ModelCatalogManager intercepts get_available_models frame', () => {
   assert.equal(parsed.models[0].name, 'GLM 5.3 Flash');
 });
 
+test('createModelResponse echoes a numeric request id as a number', () => {
+  const manager = new ModelCatalogManager();
+  manager.setCachedModels([{ id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', provider: 'zai' }]);
+  const parsed = JSON.parse(manager.createModelResponse(42));
+  assert.equal(parsed.id, 42, 'the answer id must keep the caller JSON type');
+  assert.equal(typeof parsed.id, 'number');
+});
+
+test('a get_available_models request without an id still answers with "1"', () => {
+  const manager = new ModelCatalogManager();
+  manager.setCachedModels([{ id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', provider: 'zai' }]);
+  const handled = manager.handleUpstreamFrame('{"type": "get_available_models"}');
+  assert.equal(handled.intercepted, true);
+  assert.equal(JSON.parse(handled.response).id, '1');
+});
+
 test('ModelCatalogManager persists discovered models and falls back to them on failure', () => {
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-t3-models-'));
   const original = process.env.XDG_CACHE_HOME;
