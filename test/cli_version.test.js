@@ -20,13 +20,9 @@ test('shimVersionInfo splits pi base from iteration counter', () => {
   assert.equal(shimVersionInfo('banana'), null);
 });
 
-test('package version follows the <pi>-<iteration> scheme', () => {
+test('package version is a Pi base with an optional iteration counter', () => {
+  // A fresh base drop is plain X.Y.Z; later iterations of the same base add -<N>.
   const info = shimVersionInfo();
-  assert.ok(info, `package.json version "${pkg.version}" must match <pi>-<iter>`);
-  const [major, minor, patch] = info.piBase.split('.').map(Number);
-  // Gate floor: T3 requires >= 0.80.5
-  assert.ok(
-    major > 0 || minor > 80 || (minor === 80 && patch >= 5),
-    'reported pi base must satisfy T3 MINIMUM_PI_VERSION 0.80.5'
-  );
+  assert.ok(info, `package.json version "${pkg.version}" must be X.Y.Z or X.Y.Z-<N>`);
+  assert.equal(info.full, pkg.version);
 });

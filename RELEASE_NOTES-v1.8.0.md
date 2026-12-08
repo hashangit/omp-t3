@@ -72,11 +72,14 @@ error. On omp releases without these frames the behavior is unchanged.
   running; a recycled process-group id made one test fail with `EPERM` about
   one run in three.
 - `engines.node` is corrected from `>=18.0.0` to `>=20.0.0`.
+- `--no-tools=true` is treated like `--no-tools`.
+- omp's manual-compaction frames are consumed only when their parsed `type` says so, like catalog pushes.
+- `--check` reports an unreadable deferral ledger row as unreadable, instead of claiming omp loads the extension eagerly.
 
 ## Verification
 
-- `npm test`: 220 of 220 pass on Node 26.14.0 and on Node 22.15.0; on Node
-  20.20.2, 216 pass, 4 skip, 0 fail (the four ledger fixtures need
+- `npm test`: 224 of 224 pass on Node 26.14.0 and on Node 22.15.0; on Node
+  20.20.2, 219 pass, 5 skip, 0 fail (the five ledger fixtures need
   `node:sqlite`).
 - `./bin/omp-t3 --check` on omp 19.4.9: exit 0. `[PASS] Extension deferral:
   deferred startup active`, and both
@@ -99,6 +102,10 @@ error. On omp releases without these frames the behavior is unchanged.
   22.15.0 and 20.20.2, with empty stderr. The 1.8.0 bump lands in the release
   commit.
 - `npm view omp-t3@1.8.0 version` returns E404: the version is untaken.
+- Independent fresh-session reviews of the candidate: R1 (code, red team,
+  security) and R2 (work-order truth, release readiness, documentation) each
+  report PASS with 0 P0 and 0 P1; receipts in `Reviews/`. The gatekeeper skill
+  package is not in this checkout, so these are not router-issued receipts.
 
 ## Known residuals
 

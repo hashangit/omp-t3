@@ -97,8 +97,8 @@ function parseArgs(argv) {
   const rewritten = [];
   let modeFound = false;
   let toolsFound = false;
-  // The exact --no-tools token: omp 19.2.0+ forbids --extension/-e/--hook in
-  // such a session, so the model policy cannot load there (see below).
+  // A --no-tools session (the bare flag or --no-tools=true): omp 19.2.0+
+  // forbids --extension/-e/--hook there, so the model policy cannot load.
   let noTools = false;
   // Whether any explicit --tools list names `task`, for the --no-tools guard.
   let toolsListHasTask = false;
@@ -140,7 +140,7 @@ function parseArgs(argv) {
       // and omp's RPC startup is already local for discovery purposes, so
       // the correct translation is to drop the flag.
     } else {
-      if (arg === '--no-tools') noTools = true;
+      if (arg === '--no-tools' || arg === '--no-tools=true') noTools = true;
       rewritten.push(arg);
     }
   }
@@ -294,13 +294,12 @@ function resolveOmpPath() {
 /**
  * Derives the shim's version identity from package.json.
  *
- * Version scheme: `<pi-major>.<pi-minor>.<pi-patch>-<iteration>` (npm-legal
- * encoding of a 4th iteration level; npm rejects literal `1.3.0.1`). The first
- * three segments track the upstream Pi release this shim iteration targets;
- * the prerelease segment is the shim's own publish counter.
+ * Version scheme: the first three segments are the upstream Pi release this
+ * shim targets. A fresh base drop is plain `X.Y.Z`; later iterations of the
+ * same base append `X.Y.Z-<N>` (npm-legal; npm rejects literal `1.3.0.1`).
  *
- * T3's provider gate parses only the first `\d+\.\d+\.\d+` token of the
- * `--version` output, so we report the Pi base alone on line 1.
+ * T3 Code compares line 1 of `--version` with the newest Pi release it knows
+ * about, so we report the Pi base alone on line 1.
  * @param {string} [version] package.json version
  * @returns {{ piBase: string, iteration: string, full: string } | null}
  */

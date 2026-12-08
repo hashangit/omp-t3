@@ -68,6 +68,7 @@ test('parseArgs refuses --no-tools with an explicit task tool while the model po
   try {
     for (const argv of [
       ['--no-tools', '--tools', 'read,task'],
+      ['--no-tools=true', '--tools', 'read,task'],
       ['--no-tools', '--tools=read,task'],
       // Every --tools flag counts, and padded names still name the tool.
       ['--no-tools', '--tools', 'read', '--tools', 'bash,task'],

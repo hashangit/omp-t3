@@ -120,3 +120,16 @@ test('enforcement: fallback keeps user prompt, session flags and cap overlay', (
     assert.equal(delegation.fallbackArgs.at(-2),'--config');
   } finally { delete process.env.OMPT3_MAX_SUBAGENTS; }
 });
+
+test('enforcement: --no-tools=true is a --no-tools session', () => {
+  const { ompArgs, delegation } = parseArgs(['--mode', 'rpc', '--no-tools=true']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-tools=true']);
+  assert.equal(delegation.injectedTools, false);
+});
+
+test('enforcement: --no-tools=false is a normal launch and keeps the policy and tool list', () => {
+  const { ompArgs, delegation } = parseArgs(['--mode', 'rpc', '--no-tools=false']);
+  assert.ok(ompArgs.includes('--tools'), 'tool list injected');
+  assert.ok(ompArgs.includes('--extension'), 'policy extension attached');
+  assert.equal(delegation.injectedTools, true);
+});

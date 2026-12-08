@@ -21,11 +21,10 @@ try {
 
 switch (parsed.action) {
   case 'version': {
-    // T3 probes the provider binary with --version and compares the first
-    // semver token of stdout against MINIMUM_PI_VERSION (0.80.5). The first
-    // three segments of our version track the upstream Pi release this shim
-    // iteration targets (`<pi>-<iter>` in package.json), so line 1 is exactly
-    // that Pi base. No other version-shaped token may appear in the output.
+    // T3 Code reads --version and compares line 1 with the newest Pi release
+    // it knows about. The first three segments of our version are the
+    // upstream Pi release this shim targets, so line 1 is exactly that Pi
+    // base; line 2 adds the shim's full identity.
     const info = shimVersionInfo();
     if (!info) process.exit(1);
     console.log(info.piBase);
@@ -157,10 +156,13 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
           ? 'fingerprint unchecked (compat copy not stat-able)'
           : ledger.fingerprintMatches ? 'fingerprint matches current compat copy' : 'fingerprint is stale (omp re-evaluates on next launch)';
         console.log(`[PASS] Extension deferral: deferred startup active (${match}).`);
+      } else if (ledger.found && ledger.deferrable === false) {
+        console.warn('[WARN] Extension deferral: ledger row exists but deferrable is false — omp loads it eagerly (first-message delay).');
       } else if (ledger.found) {
-        console.warn(`[WARN] Extension deferral: ledger row exists but deferrable is false — omp loads it eagerly (first-message delay).`);
+        console.warn(`[WARN] Extension deferral: ledger row is unreadable (${ledger.error}) — run omp-t3 twice unchanged, then re-run --check.`);
       } else {
-        console.warn(`[WARN] Extension deferral: no ledger row yet (${ledger.error}) — run omp-t3 twice unchanged, then re-run --check.`);
+        const reason = ledger.error ? ` (${ledger.error})` : '';
+        console.warn(`[WARN] Extension deferral: no ledger row yet${reason} — run omp-t3 twice unchanged, then re-run --check.`);
       }
     }
 

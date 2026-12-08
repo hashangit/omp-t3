@@ -612,3 +612,10 @@ test('onAbort fires once per abort_and_prompt as well', () => {
   tracker.handleUpstreamFrame('{"type": "abort_and_prompt", "message": "redo"}');
   assert.equal(sweeps, 1);
 });
+
+test('manual compaction: a non-frame line quoting the lifecycle literal passes through', () => {
+  const tracker = new SettlementTracker();
+  tracker.handleUpstreamFrame('{"type":"compact"}');
+  const res = tracker.handleDownstreamFrame('log line mentioning "manual_compaction_end"');
+  assert.equal(res.handled, false);
+});

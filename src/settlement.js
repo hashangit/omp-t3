@@ -245,31 +245,28 @@ class SettlementTracker {
       }
     }
 
-    // Current omp releases wrap a manual /compact in explicit lifecycle frames. Both
-    // types are omp-only vocabulary T3 never asked for: consume them (never
-    // forward). While a manual compact is pending, remember the end frame's
-    // outcome so handleManualCompactResponse can order the synthesized
-    // compaction_end around omp's compact response.
-    if (line.includes('"type":"manual_compaction_start"') || line.includes('"type": "manual_compaction_start"')) {
-      return { handled: true, suppress: true };
-    }
-    if (line.includes('"type":"manual_compaction_end"') || line.includes('"type": "manual_compaction_end"')) {
-      if (this.pendingManualCompact) {
-        let endFrame = null;
-        try {
-          endFrame = JSON.parse(line);
-        } catch {
-          endFrame = null;
-        }
-        if (endFrame && typeof endFrame === 'object') {
-          this.manualCompactSkipped = endFrame.skipped === true;
-          this.manualCompactAborted = endFrame.aborted === true;
-          if (typeof endFrame.errorMessage === 'string' && endFrame.errorMessage) {
-            this.manualCompactErrorMessage = endFrame.errorMessage;
-          }
-        }
+    // Current omp releases wrap a manual /compact in explicit lifecycle frames.
+    // Both are omp-only vocabulary T3 never asked for, so a frame of either type
+    // is consumed here. While a manual compact is pending, the end frame's
+    // outcome is remembered for handleManualCompactResponse, which orders the
+    // synthesized compaction_end around omp's compact response.
+    if (line.includes('"manual_compaction_start"') || line.includes('"manual_compaction_end"')) {
+      let frame = null;
+      try {
+        frame = JSON.parse(line);
+      } catch {
+        frame = null;
       }
-      return { handled: true, suppress: true };
+      if (frame && (frame.type === 'manual_compaction_start' || frame.type === 'manual_compaction_end')) {
+        if (frame.type === 'manual_compaction_end' && this.pendingManualCompact) {
+          this.manualCompactSkipped = frame.skipped === true;
+          this.manualCompactAborted = frame.aborted === true;
+          this.manualCompactErrorMessage = typeof frame.errorMessage === 'string' && frame.errorMessage
+            ? frame.errorMessage
+            : null;
+        }
+        return { handled: true, suppress: true };
+      }
     }
 
     // Agent cycle boundaries. Top-level type comparison (never substring):

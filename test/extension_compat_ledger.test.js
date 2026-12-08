@@ -142,6 +142,23 @@ test('readDeferralLedger accepts a mid-version row when no newer one exists', { 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('readDeferralLedger reports an unreadable value instead of guessing deferrable', { skip: !sqliteAvailable }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-t3-ledger-'));
+  const dbPath = path.join(dir, 'agent.db');
+  const compatPath = path.join(dir, 'compat.ts');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT)');
+  db.prepare('INSERT INTO cache (key, value) VALUES (?, ?)').run(deferralLedgerKey(compatPath, 3), 'not json');
+  db.close();
+
+  const result = readDeferralLedger({ extensionPath: compatPath, agentDbPath: dbPath });
+  assert.equal(result.found, true);
+  assert.equal(result.deferrable, null, 'an unreadable value proves nothing about deferral');
+  assert.equal(result.error, 'ledger value is not valid JSON');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('deferralLedgerKey keeps the v1 default and takes an explicit version', () => {
   assert.equal(deferralLedgerKey('/a/b.ts'), 'extension_startup:v1:/a/b.ts');
   assert.equal(deferralLedgerKey('/a/b.ts', 3), 'extension_startup:v3:/a/b.ts');
