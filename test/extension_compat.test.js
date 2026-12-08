@@ -11,6 +11,7 @@ process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = '';
 process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS = '';
 const {
   adaptT3ExtensionArgs,
+  defaultCachePath,
   GET_COMMANDS_MARKER,
   GET_COMMANDS_REPLACEMENT
 } = require('../src/extension_compat.js');
@@ -152,5 +153,27 @@ test('ignores dangling --extension flags and unrelated basenames', async () => {
     assert.strictEqual(warnings.length, 0);
   } finally {
     fs.rmSync(path.dirname(cachePath), { recursive: true, force: true });
+  }
+});
+
+test('defaultCachePath honors XDG_CACHE_HOME and defaults to ~/.cache', () => {
+  const prev = process.env.XDG_CACHE_HOME;
+  try {
+    const xdg = makeTempDir('omp-t3-xdg-');
+    process.env.XDG_CACHE_HOME = xdg;
+    assert.strictEqual(
+      defaultCachePath(),
+      path.join(xdg, 'omp-t3', 'pi-t3-mcp-extension.compat.ts'),
+      'the compat copy lives under XDG_CACHE_HOME'
+    );
+    delete process.env.XDG_CACHE_HOME;
+    assert.strictEqual(
+      defaultCachePath(),
+      path.join(os.homedir(), '.cache', 'omp-t3', 'pi-t3-mcp-extension.compat.ts'),
+      'no XDG: the shim cache stays in ~/.cache'
+    );
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = prev;
   }
 });

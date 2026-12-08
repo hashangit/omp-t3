@@ -4,6 +4,7 @@
 const { parseArgs, resolveOmpPath, shimVersionInfo } = require('../src/cli.js');
 const { execSync, spawn } = require('node:child_process');
 const path = require('node:path');
+const { ompAgentDir } = require('../src/frames.js');
 const { spawnAndProxy } = require('../src/proxy.js');
 const { adaptT3ExtensionArgs, readDeferralLedger } = require('../src/extension_compat.js');
 const { setupSessionSymlink } = require('../src/symlink.js');
@@ -82,10 +83,10 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
   }
 
   case 'update': {
-    // Feature 002 US8/FR2: T3's provider maintenance invokes `update --self`
-    // routinely. The default is a successful no-op with manual guidance
-    // (exit 0, never an unknown-option error); `--yes` opts into running the
-    // detected package manager's update.
+    // T3's provider maintenance invokes `update --self` routinely. The
+    // default is a successful no-op with manual guidance (exit 0, never an
+    // unknown-option error); `--yes` opts into running the detected package
+    // manager's update.
     const { updateSelf } = require('../src/updater.js');
     const result = updateSelf({ run: !!(parsed.options && parsed.options.yes) });
     for (const line of result.lines) console.log(line);
@@ -135,9 +136,10 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
       console.log(`[PASS] Usage Dashboard session bridge verified.`);
     } else {
       console.warn(`[WARN] Session bridge check: ${symRes.message}`);
+      console.warn(`T3 Code 0.1.15 and later read the sessions directory from PI_CODING_AGENT_DIR: set it to ${ompAgentDir()} in T3 Code's Pi provider environment settings, or move the legacy directory aside and run omp-t3 --setup-symlink.`);
     }
 
-    // 4. Self-update channel (feature 002 US8): never an error — informational
+    // 4. Self-update channel: never an error — informational
     const { detectInstallChannel } = require('../src/updater.js');
     const channel = detectInstallChannel();
     const channelCommand =
@@ -146,7 +148,7 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
           : 'git pull && npm install (in the omp-t3 checkout)';
     console.log(`[INFO] Self-update channel: ${channel.channel} (${channel.realpath}) — update with: ${channelCommand}`);
 
-    // 5. Extension deferral ledger (feature 002 FR12): proves omp deferred
+    // 5. Extension deferral ledger: proves omp deferred
     //    this extension's startup (no first-message delay) after two
     //    unchanged launches
     {
@@ -168,7 +170,8 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
 
     // 6. Launch shapes: start this launcher with the exact argv T3 Code uses
     //    and require a `ready` frame from each. The checks above say nothing
-    //    about RPC startup: 1.5.2 passed them while this shape exited with code 2.
+    //    about RPC startup: a launcher can pass them all and still exit on
+    //    the very shape T3 Code sends.
     const launcherPath = path.join(__dirname, 'omp-t3');
     const shapes = [
       // T3 Code 0.1.15 thread-title / branch-name generation.
@@ -273,7 +276,7 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
         const probe = spawn(ompPath, args, {
           stdio: ['pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
-          env: { ...process.env, PI_CODING_AGENT_DIR: require('node:path').join(require('node:os').homedir(), '.omp', 'agent') }
+          env: { ...process.env, PI_CODING_AGENT_DIR: ompAgentDir() }
         });
         let stderr = '';
         let result = null;

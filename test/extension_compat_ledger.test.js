@@ -165,7 +165,7 @@ test('deferralLedgerKey keeps the v1 default and takes an explicit version', () 
 });
 
 test('extension adaptation still targets the compat copy whose ledger is checked', async () => {
-  // Ties FR12's ledger check to the path the proxy actually launches: the
+  // Ties the ledger check to the path the proxy actually launches: the
   // adapted copy key must be the same file adaptT3ExtensionArgs rewrites to.
   const source = [
     'export const handler = (pi) => {',

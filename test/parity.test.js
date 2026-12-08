@@ -1,7 +1,7 @@
 'use strict';
 
-// Feature 002 regression pins against the merged contract (FR1/FR4/FR10/FR11):
-// frames the consumer needs verbatim keep crossing the bridge byte-identically.
+// Regression pins on the merged contract: frames the consumer needs verbatim
+// keep crossing the bridge byte-identically.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

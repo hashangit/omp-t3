@@ -3,21 +3,23 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { ompAgentDir } = require('./frames.js');
 
 /**
- * Ensures ~/.pi/agent/sessions is linked to ~/.omp/agent/sessions
- * so T3 Code's background usage scraper can discover OMP historical sessions.
+ * Ensures ~/.pi/agent/sessions is linked to the omp agent dir's sessions
+ * (PI_CODING_AGENT_DIR or ~/.omp/agent) so T3 Code's background usage
+ * scraper can discover OMP historical sessions.
  * @param {boolean} silent If true, suppresses console output
  * @returns {{ success: boolean, message: string }}
  */
 function setupSessionSymlink(silent = false) {
   const homeDir = os.homedir();
-  const ompSessionsDir = path.join(homeDir, '.omp', 'agent', 'sessions');
+  const ompSessionsDir = path.join(ompAgentDir(), 'sessions');
   const piAgentDir = path.join(homeDir, '.pi', 'agent');
   const piSessionsLink = path.join(piAgentDir, 'sessions');
 
   try {
-    // Ensure ~/.omp/agent/sessions exists
+    // Ensure the omp sessions directory exists
     if (!fs.existsSync(ompSessionsDir)) {
       fs.mkdirSync(ompSessionsDir, { recursive: true });
     }

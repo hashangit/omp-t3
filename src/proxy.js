@@ -2,8 +2,7 @@
 
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
-const path = require('node:path');
-const os = require('node:os');
+const { frameHas, requestIdOf, stripProviderPrefix, ompAgentDir } = require('./frames.js');
 const { SettlementTracker } = require('./settlement.js');
 const { HoldOpenTracker } = require('./notices.js');
 const { ModelCatalogManager } = require('./model_catalog.js');
@@ -38,9 +37,9 @@ function createProxyPipeline(options) {
   let subagentSubscriptionSent = false;
   doctor.onSynth = (line) => clientOut.write(line);
   doctor.onNotice = (line) => clientOut.write(line);
-  // Feature 002 FR4: hold-open notices. The tracker writes notify frames to
-  // the consumer while the run is kept open for pending async work; the
-  // subagent bridge supplies the only count the bridge can state honestly.
+  // Hold-open notices: the tracker writes notify frames to the consumer
+  // while the run is kept open for pending async work; the subagent bridge
+  // supplies the only count the bridge can state honestly.
   const holdOpen = new HoldOpenTracker((line) => clientOut.write(line));
   settlementTracker.pendingSubagents = () => subagentBridge.pendingCount();
   settlementTracker.onHoldOpen = (info) => {
@@ -135,16 +134,10 @@ function createProxyPipeline(options) {
       // 3. Serve get_commands from OMP's live catalog (translated to the Pi
       //    dialect) instead of an empty list — this populates T3's `/` and `$`
       //    menus with OMP's builtins and skills.
-      if (trimmed.includes('"type":"get_commands"') || trimmed.includes('"type": "get_commands"')) {
-        let reqId = '1';
-        try {
-          const parsed = JSON.parse(trimmed);
-          // Echo the id with its original JSON type — T3 correlates by value.
-          if (parsed.id !== undefined && parsed.id !== null) reqId = parsed.id;
-        } catch {
-          const m = trimmed.match(/"id"\s*:\s*("([^"]+)"|(\d+))/);
-          if (m) reqId = m[2] !== undefined ? m[2] : m[3];
-        }
+      if (frameHas(trimmed, 'type', 'get_commands')) {
+        // Echo the id with its original JSON type — T3 correlates by value.
+        const id = requestIdOf(trimmed);
+        const reqId = id !== undefined && id !== null ? id : '1';
         commandBridge.answerGetCommands(
           reqId,
           (refreshLine) => childIn.write(refreshLine),
@@ -154,15 +147,11 @@ function createProxyPipeline(options) {
       }
 
       // 4. Normalize set_model if redundant provider prefix is present (e.g. from existing thread state)
-      if (trimmed.includes('"type":"set_model"') || trimmed.includes('"type": "set_model"')) {
+      if (frameHas(trimmed, 'type', 'set_model')) {
         try {
           const parsed = JSON.parse(trimmed);
           if (parsed && parsed.type === 'set_model' && parsed.provider && typeof parsed.modelId === 'string') {
-            let cleanId = parsed.modelId;
-            const prefix = `${parsed.provider}/`;
-            while (cleanId.startsWith(prefix) && cleanId.length > prefix.length) {
-              cleanId = cleanId.slice(prefix.length);
-            }
+            const cleanId = stripProviderPrefix(parsed.modelId, parsed.provider);
             if (cleanId !== parsed.modelId) {
               parsed.modelId = cleanId;
               childIn.write(JSON.stringify(parsed) + '\n');
@@ -191,10 +180,7 @@ function createProxyPipeline(options) {
       // 0.2 The subscription confirmation means omp's subagent event bus is
       //     now live: reconcile once against the authoritative snapshot so
       //     children spawned before the subscription are not invisible.
-      if (
-        trimmed.includes('"command":"set_subagent_subscription"') ||
-        trimmed.includes('"command": "set_subagent_subscription"')
-      ) {
+      if (frameHas(trimmed, 'command', 'set_subagent_subscription')) {
         requestSubagentRefresh();
       }
 
@@ -243,7 +229,7 @@ function createProxyPipeline(options) {
       if (subResult.handled) {
         if (subResult.line) clientOut.write(subResult.line);
         // A new task tool call opened, or an ambiguous child update was
-        // withheld (FR14): reconcile against omp's authoritative snapshot —
+        // withheld: reconcile against omp's authoritative snapshot —
         // it carries explicit parents and can attribute the withheld child.
         if (subResult.taskStarted || subResult.refreshRequested) requestSubagentRefresh();
         return;
@@ -294,7 +280,7 @@ function spawnAndProxy(ompArgs, options = {}) {
 
   const childEnv = {
     ...process.env,
-    PI_CODING_AGENT_DIR: path.join(os.homedir(), '.omp', 'agent')
+    PI_CODING_AGENT_DIR: ompAgentDir()
   };
   if (options.t3ExtensionPath) {
     childEnv.T3_PI_MCP_EXTENSION_PATH = options.t3ExtensionPath;

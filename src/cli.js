@@ -1,11 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
-const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
 const pkg = require('../package.json');
+const { atomicWriteFileSync } = require('./frames.js');
 const { createSubagentPolicy, subagentPolicyArgs } = require('./subagent_policy.js');
 
 /**
@@ -63,8 +63,8 @@ function appendSystemPrompt(args, text) {
  * @returns {{ action: string, ompArgs?: string[], options?: Record<string, any> }}
  */
 function parseArgs(argv) {
-  // Self-update subcommand (feature 002 US8). T3's provider maintenance calls
-  // `omp-t3 update --self`; per FR2 it must NEVER surface an unknown-option
+  // Self-update subcommand. T3's provider maintenance calls
+  // `omp-t3 update --self`; it must NEVER surface an unknown-option
   // error, so this match runs first, the flags are conserved for the bin
   // layer to interpret, and any other position cannot shadow it.
   if (argv[0] === 'update') {
@@ -75,6 +75,16 @@ function parseArgs(argv) {
         yes: argv.includes('--yes')
       }
     };
+  }
+
+  // A helper flag answers and exits; any other argument on the line means a
+  // launch was asked for, and answering with the helper instead would drop
+  // that launch silently. Refuse rather than guess.
+  const helperFlags = argv.filter((arg) =>
+    arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h'
+    || arg === '--check' || arg === '--setup-symlink');
+  if (helperFlags.length > 0 && helperFlags.length !== argv.length) {
+    throw new Error(`${helperFlags[0]} cannot be combined with other arguments; run omp-t3 ${helperFlags[0]} on its own`);
   }
 
   // Check for standalone helper flags
@@ -208,24 +218,18 @@ function subagentOverlayPath(max) {
  * omp natively enforces `task.maxConcurrency` — its task-tool semaphore
  * queues excess spawns until a slot frees — and derives the
  * "Max N concurrent subagents; excess queue." line of its own system
- * prompt from the same setting (live-verified against omp 18.12.3: an
- * overlay with maxConcurrency 2 made the model quote that exact line).
- * One repeatable `--config` overlay therefore both enforces the cap and
- * tells the lead agent about it; subagents are in-process tasks sharing
- * omp's single V8 heap, so bounding live children bounds the peak that
- * OOM-killed long fan-out sessions.
+ * prompt from the same setting. One repeatable `--config` overlay
+ * therefore both enforces the cap and tells the lead agent about it.
  *
  * Returns [] unless `rawValue` is a plain decimal positive integer
- * (`/^\d+$/` — no `0x10`, no `1e3`, no padded whitespace) that also fits
- * in a safe integer — every default
- * launch (and every invalid value, warned about on stderr with the value
- * control-character-sanitized) injects nothing. The overlay is written
- * atomically (temp + rename, so a concurrent reader never sees a torn
- * file and a pre-existing symlink at the target is replaced, not
- * followed); if the cache dir is unwritable the shim warns and launches
- * WITHOUT the cap rather than dying — availability over enforcement.
- * `--config` is repeatable in omp, so this never collides with
- * user-passed overlays.
+ * (`/^\d+$/` that also fits in a safe integer — no `0x10`, no `1e3`, no
+ * padded whitespace); an invalid value is warned about on stderr with the
+ * value control-character-sanitized. One immutable file per cap (concurrent
+ * shims with the same cap share it, no last-writer-wins), written
+ * atomically so a concurrent reader never sees a torn file. If the cache
+ * dir is unwritable the shim warns and launches WITHOUT the cap rather
+ * than dying — availability over enforcement. `--config` is repeatable in
+ * omp, so this never collides with user-passed overlays.
  * @param {string|undefined} rawValue process.env.OMPT3_MAX_SUBAGENTS
  * @returns {string[]} argv items to append ('--config', <path>)
  */
@@ -240,14 +244,7 @@ function subagentCapArgs(rawValue) {
   try {
     const overlayPath = subagentOverlayPath(max);
     fs.mkdirSync(path.dirname(overlayPath), { recursive: true });
-    const tmp = `${overlayPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, `task:\n  maxConcurrency: ${max}\n`);
-      fs.renameSync(tmp, overlayPath);
-    } catch (writeErr) {
-      fs.rmSync(tmp, { force: true });
-      throw writeErr;
-    }
+    atomicWriteFileSync(overlayPath, `task:\n  maxConcurrency: ${max}\n`);
     return ['--config', overlayPath];
   } catch (err) {
     console.error(`[omp-t3] OMPT3_MAX_SUBAGENTS=${max} ignored: cannot write the config overlay (${err.message}); launching without the cap.`);

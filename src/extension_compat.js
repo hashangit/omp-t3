@@ -19,8 +19,9 @@
  * the extension's own tool-ownership identity check (it resolves the loaded
  * extension's path against that env var) keeps matching.
  *
- * The copy lives under ~/.cache/omp-t3/ and is rewritten whenever the
- * transformed output differs (T3 refreshes its own cache file on updates).
+ * The copy lives under the shim's cache dir (XDG_CACHE_HOME or ~/.cache,
+ * under omp-t3/) and is rewritten whenever the transformed output differs
+ * (T3 refreshes its own cache file on updates).
  * The copy also guards delegate_task at the MCP client boundary. With the
  * model policy active, unreadable source, a changed MCP-client marker, or a
  * cache-write failure refuses launch. Skill-path drift only warns. With both
@@ -30,6 +31,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { atomicWriteFileSync, ompAgentDir } = require('./frames.js');
 const { createSubagentPolicy, policyRuntimeSource } = require('./subagent_policy.js');
 
 const T3_EXTENSION_BASENAME = 'pi-t3-mcp-extension.ts';
@@ -45,10 +47,10 @@ const MCP_CLIENT_REPLACEMENT = [
   '};'
 ].join('\n');
 
-// Exact statement in T3's extension (verified against the T3 alpha cache,
-// 2026-10-17). Rewritten so every skill command OMP serves — including
-// project-level skills, `.omp/skills`, and skills whose frontmatter name
-// differs from their folder — exposes Pi's expected `sourceInfo.path`.
+// Exact statement in T3's extension. Rewritten so every skill command OMP
+// serves — including project-level skills, `.omp/skills`, and skills whose
+// frontmatter name differs from their folder — exposes Pi's expected
+// `sourceInfo.path`.
 const GET_COMMANDS_MARKER =
   'const commands = pi.getCommands().filter((command) => command.source === "skill");';
 const GET_COMMANDS_REPLACEMENT = [
@@ -61,12 +63,13 @@ const GET_COMMANDS_REPLACEMENT = [
 
 function defaultCachePath() {
   const suffix = createSubagentPolicy().active ? '.policy' : '';
-  return path.join(os.homedir(), '.cache', 'omp-t3', `pi-t3-mcp-extension${suffix}.compat.ts`);
+  const cacheRoot = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  return path.join(cacheRoot, 'omp-t3', `pi-t3-mcp-extension${suffix}.compat.ts`);
 }
 
-/** OMP's local agent state lives here (the shim runs children with ~/.omp/agent). */
+/** OMP's local agent state lives here: the agent dir the shim gives its children. */
 function defaultAgentDbPath() {
-  return path.join(os.homedir(), '.omp', 'agent', 'agent.db');
+  return path.join(ompAgentDir(), 'agent.db');
 }
 
 /** Ledger key omp records startup-safety under: extension_startup:v<N>:<path>. */
@@ -75,8 +78,7 @@ function deferralLedgerKey(extensionPath, version = 1) {
 }
 
 /**
- * Reads omp's deferred-extension ledger row for the adapted compat copy
- * (feature 002 US8/FR12 --check verification).
+ * Reads omp's deferred-extension ledger row for the adapted compat copy.
  *
  * omp writes, into its local agent.db `cache` table, a row per extension it
  * has evaluated for deferred startup: key is `extension_startup:v<N>:<path>`
@@ -250,13 +252,7 @@ async function adaptT3ExtensionArgs(ompArgs, options = {}) {
         // First run or cache cleared.
       }
       if (existing !== adapted) {
-        const tmp = `${cachePath}.${process.pid}.${require('node:crypto').randomBytes(4).toString('hex')}.tmp`;
-        try {
-          fs.writeFileSync(tmp, adapted);
-          fs.renameSync(tmp, cachePath);
-        } finally {
-          fs.rmSync(tmp, { force: true });
-        }
+        atomicWriteFileSync(cachePath, adapted);
       }
     } catch (err) {
       if (policy.active) throw new Error(`Cannot enforce subagent model policy: cannot write T3 extension ${cachePath}: ${err.message}`);
@@ -273,6 +269,7 @@ async function adaptT3ExtensionArgs(ompArgs, options = {}) {
 module.exports = {
   adaptT3ExtensionArgs,
   defaultAgentDbPath,
+  defaultCachePath,
   deferralLedgerKey,
   readDeferralLedger,
   T3_EXTENSION_BASENAME,

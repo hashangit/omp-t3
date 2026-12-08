@@ -103,7 +103,30 @@ test('parseArgs detects helper flags', () => {
   assert.equal(parseArgs(['--setup-symlink']).action, 'setup-symlink');
 });
 
-// --- Feature 002 US8: self-update subcommand ---
+// A helper flag answers and exits; combined with other arguments it would
+// swallow the launch the rest of the argv asked for, so the parse refuses.
+test('parseArgs refuses a helper flag combined with other arguments', () => {
+  for (const argv of [
+    ['--version', 'extra'],
+    ['extra', '--check'],
+    ['--mode', 'rpc', '--check'],
+    ['-v', '--session', 'abc'],
+    ['--setup-symlink', '--setup-symlink', 'x']
+  ]) {
+    assert.throws(() => parseArgs(argv), (err) =>
+      err.message.includes('cannot be combined with other arguments')
+      && err.message.includes('run omp-t3'), `refused: ${argv.join(' ')}`);
+  }
+});
+
+test('parseArgs keeps lone and doubled helper flags, update, and plain launches working', () => {
+  assert.equal(parseArgs(['--check']).action, 'check');
+  assert.equal(parseArgs(['-v', '--help']).action, 'version');
+  assert.equal(parseArgs(['update', '--yes']).action, 'update');
+  assert.equal(parseArgs(['--mode', 'rpc']).action, 'proxy');
+});
+
+// --- Self-update subcommand ---
 
 test('parseArgs routes update (T3 provider maintenance form) to a no-op intent', () => {
   const plain = parseArgs(['update', '--self']);
@@ -122,11 +145,11 @@ test('parseArgs only applies the package-manager path with --yes', () => {
   assert.equal(optIn.options.self, true);
 });
 
-// --- Feature 002 FR1 pin: session continuation flags pass through ---
+// --- Session continuation flags pass through ---
 
 test('FR1 pin: --session and --fork launch arguments forward byte-identically', () => {
-  // omp accepts --session <path> natively (verified against 18.12.6); the
-  // bridge only rewrites --mode. Both forms must survive untouched.
+  // omp accepts --session <path> natively; the bridge only rewrites
+  // --mode. Both forms must survive untouched.
   const spaced = parseArgs(['--session', '/tmp/s.jsonl', '--fork', 'other.jsonl']);
   assert.equal(spaced.action, 'proxy');
   assert.deepEqual(spaced.ompArgs, ['--mode', 'rpc-ui', '--session', '/tmp/s.jsonl', '--fork', 'other.jsonl']);
@@ -228,7 +251,6 @@ test('subagentCapArgs: unwritable cache dir warns and launches without the cap',
 
 test('subagentCapArgs: distinct caps get distinct overlay files (concurrent shims do not fight)', () => {
   withCapEnv('2', () => {
-    assert.equal(subagentOverlayPath(2), path.join(path.dirname(subagentOverlayPath(2)), 'subagent-limits-2.yml'));
     assert.notEqual(subagentOverlayPath(2), subagentOverlayPath(5));
   });
 });

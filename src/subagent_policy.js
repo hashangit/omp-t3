@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
+const { atomicWriteFileSync } = require('./frames.js');
 
 // Keep this factory self-contained: the extension adapter embeds the same
 // implementation in T3's TypeScript bridge, without runtime imports.
@@ -86,13 +87,7 @@ function subagentPolicyArgs(policy) {
   const file = path.join(cacheDir, 'omp-t3', `subagent-policy-${hash}.ts`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== source) {
-    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, source);
-      fs.renameSync(tmp, file);
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
+    atomicWriteFileSync(file, source);
   }
   return ['--extension', file];
 }

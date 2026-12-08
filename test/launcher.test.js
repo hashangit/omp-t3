@@ -18,6 +18,7 @@ const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('omp/18.12.6'); process.exit(0); }
 if (args[0] === 'models') { console.log('[]'); process.exit(0); }
 fs.appendFileSync(process.env.LAUNCH_LOG, JSON.stringify(args)+'\\n');
+fs.appendFileSync(process.env.LAUNCH_LOG+'.agentdir', (process.env.PI_CODING_AGENT_DIR||'')+'\\n');
 fs.appendFileSync(process.env.LAUNCH_LOG+'.pids',process.pid+'\\n');
 const idx=args.indexOf('--tools');
 const list=idx<0 ? args.find(a=>a.startsWith('--tools='))?.slice(8) : args[idx+1];
@@ -63,7 +64,8 @@ setInterval(()=>{},1000);
   await exited;
   const launches=fs.existsSync(log) ? fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse) : [];
   const pids=fs.existsSync(log+'.pids') ? fs.readFileSync(log+'.pids','utf8').trim().split('\n').map(Number) : [];
-  return {stdout,stderr,launches,pids};
+  const agentDirs=fs.existsSync(log+'.agentdir') ? fs.readFileSync(log+'.agentdir','utf8').trim().split('\n') : [];
+  return {stdout,stderr,launches,pids,agentDirs};
 }
 
 function tools(args) {const idx=args.indexOf('--tools'); return idx<0 ? undefined : args[idx+1];}
@@ -179,10 +181,23 @@ test('clearing both lists and routing opt-out restores stock launch behavior', a
  assert.deepEqual(result.launches[0],['--mode','rpc-ui','--append-system-prompt','USER RULE']);
 });
 
+// The omp child must use the same agent directory the shim resolved: an
+// inherited PI_CODING_AGENT_DIR passes through, without one the child gets
+// the default, so sessions and ledger state land in one place.
+test('launcher passes PI_CODING_AGENT_DIR through to omp and defaults to ~/.omp/agent',async t=>{
+ const custom=fs.mkdtempSync(path.join(os.tmpdir(),'ompt3-agent-dir-'));
+ t.after(()=>fs.rmSync(custom,{recursive:true,force:true}));
+ const preset=await runLauncher(t,'none',[],{PI_CODING_AGENT_DIR:custom});
+ assert.equal(preset.agentDirs.at(-1),custom,'preset value reaches the omp child unchanged');
+
+ const fallback=await runLauncher(t,'none',[],{PI_CODING_AGENT_DIR:''});
+ assert.equal(fallback.agentDirs.at(-1),path.join(os.homedir(),'.omp','agent'),'no preset: the default agent dir');
+});
+
 // T3 Code 0.1.15 runs thread titles and branch names as
 // --mode rpc --no-session --offline --no-extensions --no-tools. omp 19.2.0+
 // rejects --extension in such a session, so the shim must inject nothing and
-// launch straight through (issue #9: every such run used to exit 2).
+// launch straight through.
 test('launcher starts T3 text-generation runs (--no-tools) directly with nothing injected',async t=>{
  const result=await runLauncher(t,'none',['--no-session','--offline','--no-extensions','--no-tools']);
  assert.match(result.stdout,/"type":"ready"/);
