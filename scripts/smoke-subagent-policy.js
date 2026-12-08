@@ -23,7 +23,16 @@ async function main() {
     let body = '';
     req.on('data', data => { body += data; });
     req.on('end', () => {
-      const input = JSON.parse(body);
+      let input;
+      try {
+        input = JSON.parse(body);
+      } catch {
+        // An empty or malformed body must get a 400, not an unhandled
+        // exception that leaves omp waiting on a socket that never answers.
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid JSON body' }));
+        return;
+      }
       if (req.url === '/mcp') {
         let result = {};
         if (input.method === 'initialize') result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } };
@@ -104,7 +113,10 @@ async function main() {
     assert.deepEqual(calls, [{ name: 'delegate_task', arguments: allowed }], 'only the allowed request may reach MCP, with its target and options intact');
     console.log('PASS: real OMP received the policy prompt, blocked native/missing/denied models, and forwarded only the allowed delegation with options intact.');
   } finally {
-    if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch (err) { if (err.code !== 'ESRCH') throw err; } }
+    // Every path out of this script must stop the omp child, and a kill that
+    // races an already-dead process group must not mask the original failure
+    // or skip the server close and temp-dir cleanup below.
+    if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

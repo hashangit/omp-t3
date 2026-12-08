@@ -15,7 +15,8 @@
   "type": "commonjs",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "./bin/omp-t3 --check"
+    "check": "./bin/omp-t3 --check",
+    "smoke:policy": "node scripts/smoke-subagent-policy.js"
   },
   "repository": {
     "type": "git",
