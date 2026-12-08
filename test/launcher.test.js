@@ -233,4 +233,6 @@ process.exit(2);
  assert.match(stderr,/\[FAIL\] Launch shape "--mode rpc --no-session": /);
  assert.doesNotMatch(stderr,/\[PASS\] Launch shape/);
  assert.doesNotMatch(stdout,/\[PASS\] Launch shape/);
+ assert.match(stderr,/\[FAIL\] Contract: ready frame/,'the RPC contract probe runs after the launch shapes');
+ assert.doesNotMatch(stdout,/\[PASS\] Contract/);
 });

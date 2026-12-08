@@ -131,12 +131,11 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
     }
 
     // 3. Check Session Symlink
-    const symRes = setupSessionSymlink(false);
+    const symRes = setupSessionSymlink(true);
     if (symRes.success) {
       console.log(`[PASS] Usage Dashboard session bridge verified.`);
     } else {
-      console.warn(`[WARN] Session bridge check: ${symRes.message}`);
-      console.warn(`T3 Code 0.1.15 and later read the sessions directory from PI_CODING_AGENT_DIR: set it to ${ompAgentDir()} in T3 Code's Pi provider environment settings, or move the legacy directory aside and run omp-t3 --setup-symlink.`);
+      console.warn(`[WARN] Session bridge check: ${symRes.message} T3 Code 0.1.15 and later read the sessions directory from PI_CODING_AGENT_DIR: set it to ${ompAgentDir()} in T3 Code's Pi provider environment settings, or move the legacy directory aside and run omp-t3 --setup-symlink.`);
     }
 
     // 4. Self-update channel: never an error — informational
@@ -232,6 +231,18 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
           hasErrors = true;
         }
       }
+
+      // The launch shapes prove startup only. Drive the default shape over
+      // RPC and require each promise the bridge makes to T3 Code.
+      const { probeContract } = require('../src/contract_probe.js');
+      for (const result of await probeContract({ launcherPath })) {
+        if (result.ok) {
+          console.log(`[PASS] Contract: ${result.name} (${result.detail})`);
+        } else {
+          console.error(`[FAIL] Contract: ${result.name}: ${result.detail}`);
+          hasErrors = true;
+        }
+      }
       console.log('--------------------------------------------');
       if (hasErrors) {
         console.error('Integration checks failed.');
@@ -241,7 +252,7 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
         process.exit(0);
       }
     })().catch((err) => {
-      console.error(`[FAIL] Launch shape step: ${err.message}`);
+      console.error(`[FAIL] Diagnostic step: ${err.message}`);
       process.exit(1);
     });
     break;
