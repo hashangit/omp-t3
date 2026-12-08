@@ -142,11 +142,12 @@ made, the WARN says how to point T3 Code at the omp sessions instead: set
   commit.
 - `npm view omp-t3@1.8.0 version` returns E404: the version is untaken.
 - Independent fresh-session reviews: R1 (code, red team, security), R2
-  (work-order truth, release readiness, documentation), R3 (the review-fix
-  commit), R4 (code of the cleanup and diagnostics) and R5 (release
-  readiness of the full candidate) each report PASS with 0 P0 and 0 P1;
-  receipts in `Reviews/`. The gatekeeper skill package is not in this
-  checkout, so these are not router-issued receipts.
+  (work-order truth, release readiness, documentation), R3 (the first
+  review-fix commit), R4 (code of the cleanup and diagnostics), R5 (release
+  readiness of the full candidate) and R6 (the last fix commit, the parent
+  of the release commit) each report PASS with 0 P0 and 0 P1; receipts in
+  `Reviews/`. The gatekeeper skill package is not in this checkout, so these
+  are not router-issued receipts.
 
 ## Known residuals
 

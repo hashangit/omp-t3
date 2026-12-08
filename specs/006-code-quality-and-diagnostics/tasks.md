@@ -36,5 +36,5 @@ Base: `7df17ef` (1.8.0 candidate after reviews R1 to R3).
   verify: README.md sections "Verify your environment" and "How it works"; `./bin/omp-t3 --help`.
 - [x] T17 Full suite and diagnostic pass (SC1, SC2).
   verify: `npm test` on Node 26, 22 and 20; `npm run check`.
-- [ ] T18 Independent fresh-session review of the committed candidate (SC3).
-  verify: review receipts in `Reviews/` seal the candidate commit.
+- [x] T18 Independent fresh-session review of the committed candidate (SC3).
+  verify: `Reviews/2026-12-08-1.8.0-review-R4-cleanup.md` and `Reviews/2026-12-08-1.8.0-review-R5-release.md` pass on 8afc55f, and `Reviews/2026-12-08-1.8.0-review-R6-fixes.md` passes the fix commit 72c8a8e (0 P0 and 0 P1 each).
