@@ -683,3 +683,24 @@ test('E2E: conflicting-parent completion terminalizes the owner line before the 
 
   pipeline.stop();
 });
+
+test('E2E: U+2028/U+2029 inside frames pass through intact', async () => {
+  const { stdin: clientIn, stdout: clientOut } = createMockStreams();
+  const { stdin: childIn, stdout: childOut } = createMockStreams();
+  const pipeline = createProxyPipeline({ clientIn, clientOut, childIn, childOut });
+  const clientLines = collectLines(clientOut);
+  const childLines = collectLines(childIn);
+  pipeline.start();
+
+  const prompt = JSON.stringify({ type: 'prompt', message: 'prefer.\u2028\u2028I want\u2029next' });
+  clientIn.write(prompt + '\n');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(childLines.lines, [prompt]);
+
+  const update = JSON.stringify({ type: 'message_update', text_delta: 'a\u2028b\u2029c' });
+  childOut.write(update + '\n');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(clientLines.lines, [update]);
+
+  pipeline.stop();
+});

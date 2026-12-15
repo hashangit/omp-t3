@@ -1,7 +1,7 @@
 'use strict';
 
-const readline = require('node:readline');
 const { spawn } = require('node:child_process');
+const { StringDecoder } = require('node:string_decoder');
 const { frameHas, requestIdOf, stripProviderPrefix, ompAgentDir } = require('./frames.js');
 const { SettlementTracker } = require('./settlement.js');
 const { HoldOpenTracker } = require('./notices.js');
@@ -13,6 +13,48 @@ const { setupSessionSymlink } = require('./symlink.js');
 const { ContractDoctor } = require('./doctor.js');
 const pkg = require('../package.json');
 
+/**
+ * LF-only line reader. Node's readline also splits on U+2028/U+2029, which
+ * tears JSONL frames whose string values contain those characters; T3 and Pi
+ * frame records on LF only with a trailing CR stripped. Emits every complete
+ * line (including empty ones), and flushes a final unterminated line at EOF.
+ */
+function frameLfLines(input, onLine, onClose) {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  let closed = false;
+  const emit = (raw) => onLine(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
+  const push = (text) => {
+    if (!text) return;
+    buffer += text;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      emit(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  };
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    input.removeListener('data', onData);
+    input.removeListener('end', onEnd);
+    input.removeListener('close', finish);
+    if (onClose) onClose();
+  };
+  const onData = (chunk) => push(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+  const onEnd = () => {
+    push(decoder.end());
+    if (buffer.length > 0) {
+      emit(buffer);
+      buffer = '';
+    }
+    finish();
+  };
+  input.on('data', onData);
+  input.on('end', onEnd);
+  input.on('close', finish);
+  return { close: finish };
+}
 
 /**
  * Creates the bidirectional stdio proxy pipeline.
@@ -74,32 +116,15 @@ function createProxyPipeline(options) {
     if (line) childIn.write(line);
   };
   function start() {
-    rlClient = readline.createInterface({
-      input: clientIn,
-      crlfDelay: Infinity,
-      terminal: false
-    });
-
     // T3 Code closing its side of the pipe ends the session: end omp's stdin
     // once so omp exits on its own and child 'close' in spawnAndProxy finishes
     // the shutdown. Without this the shim and omp, including any bash jobs it
     // runs, outlive their T3 Code session. Later close events (stop() after
     // the child exited) must be no-ops.
     let clientEofHandled = false;
-    rlClient.on('close', () => {
-      if (clientEofHandled) return;
-      clientEofHandled = true;
-      if (typeof childIn.end === 'function') childIn.end();
-    });
-
-    rlChild = readline.createInterface({
-      input: childOut,
-      crlfDelay: Infinity,
-      terminal: false
-    });
 
     // Upstream stream: Client (T3 Code) -> Translator -> OMP
-    rlClient.on('line', (line) => {
+    rlClient = frameLfLines(clientIn, (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
 
@@ -165,10 +190,14 @@ function createProxyPipeline(options) {
 
       // 5. Byte-preserving transparent passthrough
       childIn.write(line + '\n');
+    }, () => {
+      if (clientEofHandled) return;
+      clientEofHandled = true;
+      if (typeof childIn.end === 'function') childIn.end();
     });
 
     // Downstream stream: OMP -> Translator -> Client (T3 Code)
-    rlChild.on('line', (line) => {
+    rlChild = frameLfLines(childOut, (line) => {
       const trimmed = line.trim();
       // 0. On the child's ready frame, opt into subagent frame forwarding so
       //    the bridge can enrich T3's subagent cards with live status/text.
