@@ -455,7 +455,7 @@ class SettlementTracker {
       if (this.isSkippedCompaction(line)) {
         return { handled: true, suppress: true };
       }
-      const endLine = this.renameType(line, 'compaction_end');
+      const endLine = this.translateCompactionEnd(line);
       if (!startLine) {
         return { handled: true, emit: endLine };
       }
@@ -486,6 +486,28 @@ class SettlementTracker {
       return JSON.parse(line).skipped === true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Translates an auto_compaction_end into a Pi compaction_end. Successful
+   * in-place methods (shake/spotlight) report `skipped:false` with no
+   * `result`; T3 treats any result-less compaction_end as "Context compaction
+   * failed", so synthesize a result for that case. Aborts and failures keep
+   * their own fields (T3 renders their aborted state or errorMessage).
+   * @param {string} line Raw auto_compaction_end line
+   * @returns {string}
+   */
+  translateCompactionEnd(line) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed.result == null && !parsed.aborted && !parsed.skipped && !parsed.errorMessage) {
+        parsed.result = { summary: 'Context compacted.' };
+      }
+      parsed.type = 'compaction_end';
+      return JSON.stringify(parsed) + '\n';
+    } catch {
+      return this.renameType(line, 'compaction_end');
     }
   }
 

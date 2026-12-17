@@ -304,6 +304,28 @@ test('auto compaction: successful pair forwards start+translated end together', 
   assert.equal(end.result.summary, 'Compacted.');
 });
 
+test('auto compaction: successful result-less shake/spotlight pair completes instead of failing in T3', () => {
+  for (const action of ['shake', 'spotlight']) {
+    const tracker = new SettlementTracker();
+    tracker.handleDownstreamFrame(`{"type":"auto_compaction_start","reason":"idle","action":"${action}"}`);
+    const res = tracker.handleDownstreamFrame(`{"type":"auto_compaction_end","action":"${action}","aborted":false,"willRetry":false,"skipped":false}`);
+    assert.equal(res.handled, true);
+    const lines = res.emit.split('\n').filter(Boolean);
+    assert.equal(lines.length, 2);
+    assert.equal(JSON.parse(lines[0]).type, 'compaction_start');
+    const end = JSON.parse(lines[1]);
+    assert.equal(end.type, 'compaction_end');
+    assert.equal(end.aborted, false);
+    assert.equal(end.result.summary, 'Context compacted.');
+
+    // A failed attempt still carries its error instead of gaining a fake result.
+    const failed = tracker.handleDownstreamFrame(`{"type":"auto_compaction_end","action":"${action}","aborted":false,"willRetry":false,"skipped":false,"errorMessage":"failed"}`);
+    const failedEnd = JSON.parse(failed.emit);
+    assert.equal(failedEnd.result, undefined);
+    assert.equal(failedEnd.errorMessage, 'failed');
+  }
+});
+
 test('auto compaction: aborted pair forwards (T3 renders stopped card)', () => {
   const tracker = new SettlementTracker();
   tracker.handleDownstreamFrame('{"type":"auto_compaction_start","reason":"overflow","action":"context-full"}');
